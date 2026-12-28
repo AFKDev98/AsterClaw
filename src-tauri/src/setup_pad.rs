@@ -546,13 +546,19 @@ fn holdable(target: Instance) -> bool {
 
 fn anti_cheat_beside(exe: &std::path::Path) -> bool { anti_cheat(exe).is_some() }
 
+/// Programs with an anti-cheat that is nowhere near them.
+pub(crate) fn watched_elsewhere(program: &str) -> bool {
+    ["valorant-win64-shipping.exe", "league of legends.exe", "overwatch.exe", "cod.exe", "cs2.exe", "dota2.exe", "tf_win64.exe",
+        "destiny2.exe", "robloxplayerbeta.exe"].iter().any(|known| program.eq_ignore_ascii_case(known))
+        // Every Call of Duty since 2021 has one for each of its parts: cod24-cod.exe, sp24-cod.exe.
+        || program.to_ascii_lowercase().ends_with("-cod.exe")
+}
+
 /// The anti-cheat a game comes with: a file or folder next to its program, or the program's own name when
 /// its anti-cheat lives elsewhere on the PC.
 pub(crate) fn anti_cheat(exe: &std::path::Path) -> Option<String> {
-    const ELSEWHERE: [&str; 9] = ["valorant-win64-shipping.exe", "league of legends.exe", "overwatch.exe", "cod.exe",
-        "cs2.exe", "dota2.exe", "tf_win64.exe", "destiny2.exe", "robloxplayerbeta.exe"];
     let own = exe.file_name()?.to_string_lossy().to_ascii_lowercase();
-    if ELSEWHERE.contains(&own.as_str()) { return Some(own); }
+    if watched_elsewhere(&own) { return Some(own); }
     // An Unreal game keeps its program in «Project\Binaries\Win64»: its own folder is one further up.
     let unreal = exe.ancestors().nth(2).and_then(|folder| folder.file_name()).is_some_and(|name| name.eq_ignore_ascii_case("Binaries"));
     exe.ancestors().skip(1).take(if unreal { 4 } else { 3 }).enumerate()
@@ -560,6 +566,28 @@ pub(crate) fn anti_cheat(exe: &std::path::Path) -> Option<String> {
         .filter_map(|(_, folder)| std::fs::read_dir(folder).ok()).flatten().flatten()
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .find(|name| anti_cheat_name(name))
+}
+
+/// The same for a game that is not running: anywhere in its folder an anti-cheat is kept, a few levels down.
+pub(crate) fn anti_cheat_within(root: &std::path::Path) -> Option<String> {
+    if root.parent().is_none() || shared_folder(root) { return None; }
+    let (mut folders, mut entries) = (std::collections::VecDeque::from([(root.to_path_buf(), 0)]), 0);
+    while let Some((folder, depth)) = folders.pop_front() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            entries += 1;
+            if entries > 20_000 { return None; }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let inside = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            let program = [".exe", ".dll", ".sys"].iter().any(|end| name.to_ascii_lowercase().ends_with(end));
+            // Not here: PunkBuster is a dead leftover in the folder of many a game played alone (Assassin's Creed Revelations),
+            // and Vanguard, never in a game's folder, is also the name of a game and of places in others.
+            let lower = name.to_ascii_lowercase();
+            let past = ["punkbuster", "vanguard"].iter().any(|known| lower.starts_with(known));
+            if (inside || program) && anti_cheat_name(&name) && !past || program && watched_elsewhere(&name) { return Some(name); }
+            if inside && depth < 3 { folders.push_back((entry.path(), depth + 1)); }
+        }
+    }
+    None
 }
 
 /// A folder that holds many games or programs: what is in it says nothing about one of them.
@@ -1241,6 +1269,7 @@ mod tests {
             assert!(anti_cheat_name(name), "{name}");
         }
         for name in ["SMB1R.exe", "Engine", "battle", "easy"] { assert!(!anti_cheat_name(name), "{name}"); }
+        assert!(watched_elsewhere("COD.exe") && watched_elsewhere("cod24-cod.exe") && !watched_elsewhere("codCrashHandler.exe"));
         // A request to hold a game is no request to drive a setup or an app.
         let (parent, target) = (Instance { pid: 20, birth: 200 }, Instance { pid: 30, birth: 300 });
         assert_ne!(grant_text(Mode::Hold, parent, target, 44), grant_text(Mode::App, parent, target, 44));

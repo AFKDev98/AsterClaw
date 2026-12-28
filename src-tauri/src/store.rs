@@ -386,11 +386,29 @@ pub struct AppState {
 }
 
 const USER_FILE: &str = "user.json";
+/// The player's file as it was at the last good start, for the day a power cut damages the real one.
+const PREVIOUS_FILE: &str = "user.previous.json";
 const CACHE_FILE: &str = "cache.json";
 
 impl AppState {
     pub fn load(dir: PathBuf) -> Self {
-        let (user, readable) = read_json::<UserData>(&dir.join(USER_FILE), READ_PATIENCE);
+        let path = dir.join(USER_FILE);
+        // Set aside by a start that was cut before it wrote the good one back: the copy still counts.
+        let gone = matches!(path.try_exists(), Ok(false));
+        let (mut user, readable, damaged) = read_told::<UserData>(&path, READ_PATIENCE);
+        let mut restored = false;
+        // Damaged, and set aside: the player goes on from the last good one instead of from nothing.
+        if (damaged || gone) && readable {
+            let copy = dir.join(PREVIOUS_FILE);
+            if let Some(previous) = read_json::<Option<UserData>>(&copy, READ_PATIENCE).0 {
+                user = previous;
+                restored = true;
+                crate::log::warn(&format!("{USER_FILE} was damaged or missing: everything is as it was at the last good start"));
+            } else {
+                // Whatever it holds stays: the next copy would put an empty profile over it.
+                let _ = fs::rename(&copy, dir.join("user.previous-kept.json"));
+            }
+        }
         // Windows did not open a sign-in kept here. The next save writes it as signed out: the file as it was stays.
         if secret::found_unopened() {
             let kept = fs::copy(dir.join(USER_FILE), dir.join("user.sealed.json")).is_ok();
@@ -410,7 +428,7 @@ impl AppState {
         };
         {
             let mut user = state.user.lock().unwrap();
-            if recover_confirmed_plays(&state.dir, &mut user) {
+            if recover_confirmed_plays(&state.dir, &mut user) || restored {
                 state.save_user(&user);
             }
         }
@@ -420,6 +438,19 @@ impl AppState {
             crate::log::info("account tokens encrypted");
         }
         state
+    }
+
+    /// A copy of the player's file, which this start has read whole.
+    pub(crate) fn keep_previous(&self) {
+        if self.unread { return; }
+        // Under the same lock as every save: none of them finds the file open.
+        let read = {
+            let _user = self.user.lock().unwrap_or_else(|error| error.into_inner());
+            fs::read(self.dir.join(USER_FILE))
+        };
+        let Ok(bytes) = read else { return };
+        if serde_json::from_slice::<serde::de::IgnoredAny>(&bytes).is_err() { return; }
+        if let Err(error) = write_whole(&self.dir.join(PREVIOUS_FILE), &bytes) { crate::log::warn(&format!("the copy of {USER_FILE} was not kept ({error})")); }
     }
 
     /// `user.json` is there but could not be read: nothing changed in this session is kept.
@@ -674,32 +705,36 @@ const READ_PATIENCE: Duration = Duration::from_secs(5);
 /// What the file holds, and whether it may be written over. Only a file that does not exist means a first start: one
 /// that could not be read still holds everything the player has, and empty data must never take its place.
 pub(crate) fn read_json<T: DeserializeOwned + Default>(path: &Path, patience: Duration) -> (T, bool) {
+    let (value, safe, _) = read_told(path, patience);
+    (value, safe)
+}
+
+/// The same, and whether the file was damaged.
+fn read_told<T: DeserializeOwned + Default>(path: &Path, patience: Duration) -> (T, bool, bool) {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let asked = Instant::now();
     let bytes = loop {
         match fs::read(path) {
             Ok(bytes) => break bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return (T::default(), true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return (T::default(), true, false),
             Err(_) if asked.elapsed() < patience => std::thread::sleep(Duration::from_millis(100)),
             Err(error) => {
                 crate::log::warn(&format!("{name} is there but could not be read ({error})"));
-                return (T::default(), false);
+                return (T::default(), false, false);
             }
         }
     };
     match serde_json::from_slice(&bytes) {
-        Ok(value) => (value, true),
+        Ok(value) => (value, true, false),
         Err(error) => {
             // The next save would replace a file that can't be read with empty settings:
-            // keep it aside so nothing is lost for good.
-            let mut kept = true;
-            if !bytes.is_empty() {
-                let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-                let aside = path.with_extension(format!("corrupt-{stamp}.json"));
-                kept = fs::rename(path, &aside).is_ok() || fs::copy(path, &aside).is_ok();
-                crate::log::warn(&format!("{name} could not be read ({error}); kept aside: {kept}"));
-            }
-            (T::default(), kept)
+            // keep it aside so nothing is lost for good. An empty one too, which is what a power cut can leave:
+            // it says that the library in memory is not the player's (library_uncertain).
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let aside = path.with_extension(format!("corrupt-{stamp}.json"));
+            let kept = fs::rename(path, &aside).is_ok() || fs::copy(path, &aside).is_ok();
+            crate::log::warn(&format!("{name} could not be read ({error}); kept aside: {kept}"));
+            (T::default(), kept, true)
         }
     }
 }
@@ -745,6 +780,27 @@ mod tests {
         let user = UserData::default();
         state.save_user(&user);
         assert!(state.save_user_checked(&user).is_err() && !path.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_file_goes_back_to_the_last_good_start() {
+        let dir = std::env::temp_dir().join(format!("aster-previous-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join(USER_FILE);
+        let mut user = UserData::default();
+        user.meta.entry("steam:10".into()).or_default().tracked_minutes = 54;
+        fs::write(&path, serde_json::to_vec(&user).unwrap()).unwrap();
+        AppState::load(dir.clone()).keep_previous();
+        for damage in [&b"{ damaged"[..], b""] {
+            fs::write(&path, damage).unwrap();
+            let state = AppState::load(dir.clone());
+            assert_eq!(state.user.lock().unwrap().meta["steam:10"].tracked_minutes, 54);
+            assert!(path.is_file() && state.library_uncertain());
+        }
+        // The PC went off before the good one was written back.
+        fs::remove_file(&path).unwrap();
+        assert_eq!(AppState::load(dir.clone()).user.lock().unwrap().meta["steam:10"].tracked_minutes, 54);
         fs::remove_dir_all(dir).unwrap();
     }
 

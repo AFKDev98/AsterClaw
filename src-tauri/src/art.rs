@@ -1045,6 +1045,8 @@ fn steam_details_page(appid: u32, language: &str, response: &Value) -> Option<Va
         "videos": videos(d),
         "features": features(d),
         "online": online_only(d),
+        // Steam's own mark for VAC, which leaves no file in the game's folder.
+        "antiCheat": listed(d, "categories", 8),
         "language": language,
     });
     (!crate::local_metadata::is_blank(&page)).then_some(page)

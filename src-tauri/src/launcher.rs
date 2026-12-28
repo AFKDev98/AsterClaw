@@ -452,10 +452,13 @@ pub(crate) fn compositor_off_for(pid: u32) -> bool {
 }
 
 /// The player's choice as it is now, not as it was at the launch: it also counts for a game that is already running.
-pub(crate) fn compositor_off_now(app: &AppHandle, id: &str) -> bool {
+pub(crate) fn compositor_off_now(app: &AppHandle, id: &str) -> bool { compositor_choice(app, id) == Some(true) }
+
+/// None where the player has chosen nothing: a «no» or a «yes» of theirs is worth more than anything Aster thinks.
+pub(crate) fn compositor_choice(app: &AppHandle, id: &str) -> Option<bool> {
     app.state::<AppState>().user.lock().unwrap_or_else(|error| error.into_inner()).settings.aster.as_ref()
         .and_then(|prefs| prefs.get("gameCompositorOff")).and_then(|games| games.get(id))
-        .and_then(serde_json::Value::as_bool).unwrap_or(false)
+        .and_then(serde_json::Value::as_bool)
 }
 
 fn remember_compositor_choice(id: &str, off: bool) {
@@ -892,6 +895,8 @@ pub fn launch(app: &AppHandle, game: &Game, curtain_hold_ms: Option<u64>,
     }
     // For an emulated game the choice is only about drawing in it: its emulator would stay a framed window.
     remember_compositor_choice(&game.id, resolved.is_none() && compositor_off_now(app, &game.id));
+    #[cfg(windows)]
+    if resolved.is_none() { crate::in_game::look_at(app, &game.id); }
     #[cfg(windows)]
     if resolved.is_none() && !game.is_app() && game.site.is_none() && game.emulation_platform.is_none() {
         let state = app.state::<AppState>();

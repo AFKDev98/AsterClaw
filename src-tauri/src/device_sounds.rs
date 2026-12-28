@@ -154,7 +154,15 @@ pub fn start(data: &Path) {
     let saved_path = data.join(SAVED);
     // Still there: Aster ended before putting Windows' back, and what it holds is still Windows' own choice.
     let saved = match std::fs::read_to_string(&saved_path) {
-        Ok(text) => decode(&text),
+        Ok(text) => {
+            let mut saved = decode(&text);
+            // Chosen by the person after Aster was ended: that is what comes back now.
+            for value in &mut saved { if let Some(now) = read(&value.event).filter(|now| !is_ours(now)) { *value = now; } }
+            saved.retain(|value| !is_silent(&value.bytes));
+            if saved.is_empty() { let _ = std::fs::remove_file(&saved_path); return; }
+            if crate::store::write_whole(&saved_path, encode(&saved).as_ref()).is_err() { crate::log::warn("device sounds: could not keep Windows' own; left as they are"); return; }
+            saved
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let saved: Vec<Saved> = EVENTS.iter().filter_map(|(event, _)| read(event)).filter(|value| !is_silent(&value.bytes)).collect();
             if saved.is_empty() { return; }
@@ -185,13 +193,25 @@ pub fn stop() {
     if !restore(&path) { crate::log::warn("device sounds: Windows' own could not all be put back; the guard or the next start will retry"); }
 }
 
+/// Whether Windows still has Aster's own file for this event.
+#[cfg(windows)]
+fn is_ours(value: &Saved) -> bool {
+    let units: Vec<u16> = value.bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).take_while(|unit| *unit != 0).collect();
+    let path = String::from_utf16_lossy(&units).replace('/', "\\").to_lowercase();
+    EVENTS.iter().any(|(event, file)| *event == value.event && path.ends_with(&format!("\\sounds\\{file}")))
+}
+
 /// Windows' own sounds back, from the file written at start; the file goes once all are back.
 #[cfg(windows)]
 pub fn restore(saved_path: &Path) -> bool {
     if saved_path.file_name().is_none_or(|name| name != SAVED) { return false; }
     let Ok(text) = std::fs::read_to_string(saved_path) else { return false };
     let mut all = true;
-    for value in decode(&text) { all &= write(&value.event, value.kind, value.bytes); }
+    for value in decode(&text) {
+        // Changed meanwhile by the person: theirs stays.
+        if read(&value.event).is_some_and(|now| !is_ours(&now)) { continue; }
+        all &= write(&value.event, value.kind, value.bytes);
+    }
     if all { let _ = std::fs::remove_file(saved_path); }
     all
 }

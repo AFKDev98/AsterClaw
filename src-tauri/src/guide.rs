@@ -282,6 +282,32 @@ fn raw_sony_model() -> u8 {
     }
 }
 
+/// A pad that Windows has and SDL does not list. Asked where DirectInput is left out (issue 68): the plain pads that only it
+/// reads would never be seen again. XInput's pads and Valve's have ways of their own.
+#[cfg(windows)]
+fn raw_pad_present() -> bool {
+    use windows_sys::Win32::UI::Input::{GetRawInputDeviceInfoW, GetRawInputDeviceList, RAWINPUTDEVICELIST, RIDI_DEVICEINFO, RIDI_DEVICENAME, RID_DEVICE_INFO, RIM_TYPEHID};
+    let size = std::mem::size_of::<RAWINPUTDEVICELIST>() as u32;
+    let mut count = 0;
+    unsafe {
+        if GetRawInputDeviceList(std::ptr::null_mut(), &mut count, size) == u32::MAX || count == 0 { return false; }
+        let mut devices = vec![RAWINPUTDEVICELIST::default(); count as usize];
+        let found = GetRawInputDeviceList(devices.as_mut_ptr(), &mut count, size);
+        if found == u32::MAX { return false; }
+        devices.iter().take(found as usize).filter(|dev| dev.dwType == RIM_TYPEHID).any(|dev| {
+            let mut bytes = std::mem::size_of::<RID_DEVICE_INFO>() as u32;
+            let mut info = RID_DEVICE_INFO { cbSize: bytes, ..Default::default() };
+            if GetRawInputDeviceInfoW(dev.hDevice, RIDI_DEVICEINFO, (&mut info as *mut RID_DEVICE_INFO).cast(), &mut bytes) == u32::MAX { return false; }
+            let hid = info.Anonymous.hid;
+            if hid.usUsagePage != 1 || !matches!(hid.usUsage, 4 | 5) || hid.dwVendorId == 0x28de { return false; }
+            let mut name = [0u16; 512];
+            let mut units = name.len() as u32;
+            if GetRawInputDeviceInfoW(dev.hDevice, RIDI_DEVICENAME, name.as_mut_ptr().cast(), &mut units) == u32::MAX { return false; }
+            !String::from_utf16_lossy(name.split(|unit| *unit == 0).next().unwrap_or_default()).to_ascii_uppercase().contains("&IG_")
+        })
+    }
+}
+
 
 #[cfg(windows)]
 mod native {
@@ -1132,8 +1158,50 @@ mod native {
         (!name.is_empty()).then(|| name.to_owned())
     }
 
+    /// Issue 68: on one PC Windows took 40 seconds to list the pads, at every start, and Aster's window waited for it, still.
+    /// The thread that looks for them is the one that reads them: SDL expects it.
     pub fn start(app: AppHandle) {
+        // Also tells whether a store's sign-in has its field ready: it neither waits for the pads nor needs them.
+        external_keyboard::start(app.clone());
+        if let Err(error) = std::thread::Builder::new().name("Aster pads".into()).spawn(move || read_pads(app)) {
+            crate::log::warn(&format!("pads: not read, no thread for them ({error})"));
+        }
+    }
+
+    /// Windows' oldest list of pads, DirectInput, can take a minute on some PCs, even with no pad at all. Where it does, it is
+    /// left out from the next start on: the pads of today are found in other ways, and one that is not brings it back. Asked
+    /// again with each version of Aster.
+    const SLOW_PADS: Duration = Duration::from_secs(8);
+    const SLOW_PADS_SKIP: &str = concat!("skip ", env!("CARGO_PKG_VERSION"));
+    const SLOW_PADS_KEEP: &str = concat!("keep ", env!("CARGO_PKG_VERSION"));
+
+    /// What to remember after a start: slow without it too, it was not the reason and stays.
+    fn slow_pads_note(told: &str, slow: bool) -> Option<&'static str> {
+        if !slow || told == SLOW_PADS_KEEP { return None; }
+        Some(if told == SLOW_PADS_SKIP { SLOW_PADS_KEEP } else { SLOW_PADS_SKIP })
+    }
+
+    /// The pad comes from DirectInput: the other ways sign the identifier that SDL gives it.
+    fn only_directinput(guid: [u8; 16]) -> bool { !matches!(guid[14], b'h' | b'x' | b'w' | b'r' | b'g' | b'v') }
+
+    #[test]
+    fn a_slow_list_of_pads_is_left_out_unless_it_is_not_the_reason() {
+        assert_eq!(slow_pads_note("", false), None);
+        assert_eq!(slow_pads_note("", true), Some(SLOW_PADS_SKIP));
+        assert_eq!(slow_pads_note("skip 0.0.1", true), Some(SLOW_PADS_SKIP), "another version asks again");
+        assert_eq!(slow_pads_note(SLOW_PADS_SKIP, false), None);
+        assert_eq!(slow_pads_note(SLOW_PADS_SKIP, true), Some(SLOW_PADS_KEEP));
+        assert_eq!(slow_pads_note(SLOW_PADS_KEEP, true), None);
+        let mut guid = [0u8; 16];
+        assert!(only_directinput(guid));
+        guid[14] = b'h';
+        assert!(!only_directinput(guid));
+    }
+
+    fn read_pads(app: AppHandle) {
         unsafe {
+            // As this thread has always been for the rest of Aster; SDL would choose the other way.
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
             let resource = app.path().resource_dir().ok().map(|path| path.join("SDL3.dll"));
             let dll = resource.filter(|path| path.is_file()).or_else(|| {
                 std::env::current_exe().ok().and_then(|path| Some(path.parent()?.join("SDL3.dll")))
@@ -1198,15 +1266,28 @@ mod native {
             // anyway. Andrea, 14 Dec: battery «sempre sul punto di domanda», light bar and haptics — over
             // Bluetooth all three exist only in the enhanced report, so Aster asks for it.
             hint(c"SDL_JOYSTICK_ENHANCED_REPORTS".as_ptr().cast(), c"1".as_ptr().cast());
+            // Pads that come and go are told to a window of SDL's own, with a thread that answers for it.
+            hint(c"SDL_JOYSTICK_THREAD".as_ptr().cast(), c"1".as_ptr().cast());
+            let note = crate::paths::get().data().join("slow-pads");
+            let told = std::fs::read_to_string(&note).unwrap_or_default();
+            let without = told == SLOW_PADS_SKIP;
+            if without { hint(c"SDL_JOYSTICK_DIRECTINPUT".as_ptr().cast(), c"0".as_ptr().cast()); }
+            let asked = Instant::now();
             if !init(SDL_INIT_GAMEPAD) {
                 crate::log::warn("SDL gamepad initialization failed");
                 return;
             }
+            let done = Instant::now();
+            // A PC that slept in the middle was not slow.
+            let took = done.saturating_duration_since(asked).saturating_sub(crate::system::asleep(asked, done));
+            let slow = took >= SLOW_PADS;
+            let line = format!("pads: ready to be read after {} ms, directinput={}", took.as_millis(), !without);
+            if slow { crate::log::warn(&line); } else { crate::log::info(&line); }
+            if let Some(next) = slow_pads_note(&told, slow) { let _ = std::fs::write(&note, next); }
             gamepad_events(false);
             joystick_events(false);
             #[cfg(feature = "qa-virtual-pad")]
             let test_resources = (library as usize, app.state::<crate::store::AppState>().dir().to_path_buf());
-            std::thread::spawn(move || {
             #[cfg(feature = "qa-virtual-pad")]
             let mut test_pad = crate::qa_virtual_pad::VirtualPad::attach(test_resources.0 as _, &test_resources.1);
             let mut pads = HashMap::<u32, LivePad>::new();
@@ -1217,7 +1298,6 @@ mod native {
             let mut app_controller = AppController::default();
             let mut youtube_pad = crate::site_viewer::TvPad::default();
             let mut keyboard_pad = KeyboardPad::default();
-            external_keyboard::start(app.clone());
             let mut keyboard_probe = Instant::now();
             let mut guide_gesture = super::guide_gesture::GuideGesture::default();
             let mut home_origin = None;
@@ -1244,6 +1324,8 @@ mod native {
             let mut keyboard_button = super::guide_gesture::KeyboardButton::default();
             let mut keyboard_click = None;
             let mut scan = Instant::now() - Duration::from_secs(1);
+            let mut unread_pad: Option<Instant> = None;
+            let mut unread_told = false;
             let mut foreground_game = ForegroundGame::default();
             let mut call_input = CallInput::default();
             use crate::diagnostics::controller;
@@ -1317,6 +1399,8 @@ mod native {
                                 xinput_slot(driver, CStr::from_ptr(path).to_bytes())
                             });
                             let guid = pad_guid.map(|read| read(*id).data);
+                            // Seen in no other way: this PC keeps the slow list.
+                            if slow && !virtual_device && guid.is_some_and(only_directinput) { let _ = std::fs::write(&note, SLOW_PADS_KEEP); }
                             pads.insert(*id, LivePad { handle, guide_down: false, identity, xinput_slot, edges: PadEdges::default(), guid, sdl_name, youtube_back_held: 0, chord: Default::default(), mute: Default::default(), light: 0 });
                             topology_changed = true;
                         }
@@ -1344,6 +1428,15 @@ mod native {
                         if raw != 0 { kind = raw; }
                     }
                     super::SDL_PAD_CONNECTED.store(!pads.is_empty(), Ordering::Release);
+                    // A pad is there and nothing here reads it: from the next start on this PC keeps the slow list.
+                    if without && !unread_told {
+                        if !pads.is_empty() || !super::raw_pad_present() { unread_pad = None; }
+                        else if unread_pad.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(10) {
+                            unread_told = true;
+                            let _ = std::fs::write(&note, SLOW_PADS_KEEP);
+                            crate::log::warn("pads: one is connected that only DirectInput reads, back from the next start");
+                        }
+                    }
                     crate::person_input::resting_pad(pads.values().any(|pad| !pad.identity.is_virtual() && pad.xinput_slot.is_none()));
                     super::PAD_CONNECTED.store(!pads.is_empty() || kind != 0, Ordering::Release);
                     if super::PAD_KIND.swap(kind, Ordering::AcqRel) != kind {
@@ -2052,7 +2145,6 @@ mod native {
                 }
                 std::thread::sleep(Duration::from_millis(if pads.is_empty() { 200 } else if scope.is_some() { 12 } else { 8 }));
             }
-            });
         }
     }
 
@@ -3004,7 +3096,11 @@ mod native {
                         });
                     });
                 },
-                CloseStep::DropTopmost => { window.set_always_on_top(false).ok(); }
+                CloseStep::DropTopmost => {
+                    // Lowered first: a window that only stops being topmost stays above the game that is in front.
+                    if let Ok(main) = window.hwnd() { crate::launch_curtain::page_below_front(main.0); }
+                    window.set_always_on_top(false).ok();
+                }
                 CloseStep::HidePanel => {}
             }
         }
@@ -4884,6 +4980,7 @@ mod native {
         assert_eq!(desktop_return_input(11, 0, tick, None), None);
         assert_eq!(desktop_return_input(11, 12, tick, tick), None);
         assert_eq!(desktop_return_input(0, 0, tick, tick), None);
+        assert!(minimized_patience(true) < minimized_patience(false));
     }
 
     // A restore can be queued before the game actually leaves its minimized
@@ -4893,7 +4990,7 @@ mod native {
         for _ in 0..8 {
             tokio::time::sleep(Duration::from_millis(100)).await;
             let target = previous as HWND;
-            if !current() || crate::gaming_mode::active() || !crate::app_controller::input_desktop_matches()
+            if !current() || !crate::app_controller::input_desktop_matches()
                 || window_pid(target) != pid || crate::launch_curtain::live_process_creation(pid) != Some(created) {
                 return false;
             }
@@ -4908,13 +5005,18 @@ mod native {
         false
     }
 
+    /// Tenths of a second a game stays minimized before it is asked back. One kept in its window by Aster changes no video
+    /// mode: nothing has to be waited for.
+    fn minimized_patience(kept: bool) -> u32 { if kept { 2 } else { 6 } }
+
     // Some renderers minimize a second time *after* a successful return, while
-    // switching video mode. Desktop Mode has no continuous game focus keeper.
+    // switching video mode. Desktop Mode has no continuous game focus keeper, and the one of Gaming Mode waits longer.
+    // Andrea, 28 Dec (Miles Morales, eight seconds): stopped under the panel, the game hears that it lost the front only when
+    // it goes on again, and minimizes itself with the front already its own.
     // Follow this handoff only. Never reactivate over a desktop, taskbar or app.
-    fn watch_desktop_return(p: Presentation, confirmed: Option<u32>) {
+    fn watch_game_return(p: Presentation, confirmed: Option<u32>) {
         let Some(game) = p.game else { return; };
-        if game.pid != p.previous_pid || p.previous_creation != Some(game.created)
-            || crate::gaming_mode::active() { return; }
+        if game.pid != p.previous_pid || p.previous_creation != Some(game.created) { return; }
         let front = unsafe { GetForegroundWindow() } as isize;
         let Some(input) = desktop_return_input(p.previous, front, confirmed, last_user_input()) else { return; };
         tauri::async_runtime::spawn(async move {
@@ -4925,22 +5027,22 @@ mod native {
                     && last_user_input() == Some(input) && super::input_available()
                     && !crate::launch_curtain::covering_main() && !crate::launch_curtain::preparing_cover();
                 if !current() { return; }
-                let front = unsafe { GetForegroundWindow() };
-                if front as isize == p.previous { empty = 0; continue; }
-                if !front.is_null() { return; }
-                empty += 1;
-                if empty < 6 { continue; }
                 let original = p.previous as HWND;
+                let front = unsafe { GetForegroundWindow() };
+                if front == original && unsafe { IsIconic(original) } == 0 { empty = 0; continue; }
+                if !front.is_null() && front != original { return; }
+                empty += 1;
+                if empty < minimized_patience(crate::in_game::kept_window(original)) { continue; }
                 if window_pid(original) != game.pid || crate::launch_curtain::live_process_creation(game.pid) != Some(game.created)
                     || !crate::app_controller::input_desktop_matches() || !current()
-                    || unsafe { IsWindowVisible(original) == 0 || !GetForegroundWindow().is_null() } {
+                    || unsafe { IsWindowVisible(original) == 0 || GetForegroundWindow() != front } {
                     return;
                 }
                 // IsIconic can lag the display change. A visible renderer still
                 // switching modes needs time, not another activation request.
                 if unsafe { IsIconic(original) == 0 } { continue; }
                 let accepted = crate::launcher::focus_window(original);
-                crate::log::info(&format!("Panel return: renderer minimized after display switch, restore requested={accepted}"));
+                crate::log::info(&format!("Panel return: the game minimized itself after the panel closed, restore requested={accepted} after_ms={}", empty * 100));
                 if !accepted {
                     crate::diagnostics::record_window_event("overlay-return-retry");
                 } else if observed_game_return(p.previous, game.pid, game.created, current).await {
@@ -4971,7 +5073,7 @@ mod native {
         }
         if let Some(request) = state.filter(|p| restored && (restore_foreground || p.selected_original)
             && p.phase != Phase::Waiting && p.login.is_none()) {
-            watch_desktop_return(request, confirmed);
+            watch_game_return(request, confirmed);
         }
         if let Some(request) = state.filter(|p| restored && p.hosted_full && p.phase != Phase::Waiting
             && (restore_foreground || p.selected_original)) {
@@ -5127,7 +5229,7 @@ mod native {
         if return_ready(window_pid(restored) == request.previous_pid && (!hosted_target(request) || restored == previous),
             unsafe { IsWindowVisible(restored) != 0 && IsWindowVisible(previous) != 0 },
             unsafe { IsIconic(restored) != 0 || IsIconic(previous) != 0 }) {
-            if restored == original && request.game.is_some() && !crate::gaming_mode::active() {
+            if restored == original && request.game.is_some() {
                 *confirmed = last_user_input();
             }
             release_main_topmost(&window, None);

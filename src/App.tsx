@@ -63,6 +63,7 @@ import { cancelPreloads, loadImage, logoSrc, Priority } from "./artLoader";
 import { publishRuntimeMode, refreshRuntimeMode, useRuntimeMode } from "./runtimeMode";
 import { dateText } from "./clock";
 import { updateRuntimeIcon } from "./runtimeIcon";
+import { fadeAccent } from "./accentFade";
 import { useFocusedTileAccent, useInterfaceAccent } from "./artworkAccent";
 import { setPadLight } from "./padLight";
 import { beginGuideExit, invoke, presentGuide, restoreGuide, stremioStatus } from "./asterApi";
@@ -97,10 +98,11 @@ import { Steam } from "./views/Steam";
 
 /** One minute, the shortest choice in Settings › Show the screensaver after (Andrea, 9 Dec). */
 const AMBIENT_AFTER = 60_000;
-const LocalMusicTab = lazy(() => import("./views/LocalMusicBigPicture").then((module) => ({ default: module.LocalMusicBigPicture })));
-const SpotifyTab = lazy(() => import("./views/MediaTab").then((module) => ({ default: module.SpotifyTab })));
-const YouTubeMusicTab = lazy(() => import("./views/YouTubeMusicTab").then((module) => ({ default: module.YouTubeMusicTab })));
-const StreamingTab = lazy(() => import("./views/StreamingTab").then((module) => ({ default: module.StreamingTab })));
+// The big tabs are drawn again only when something of theirs changes, not at every change of the shell around them.
+const LocalMusicTab = lazy(() => import("./views/LocalMusicBigPicture").then((module) => ({ default: memo(module.LocalMusicBigPicture) })));
+const SpotifyTab = lazy(() => import("./views/MediaTab").then((module) => ({ default: memo(module.SpotifyTab) })));
+const YouTubeMusicTab = lazy(() => import("./views/YouTubeMusicTab").then((module) => ({ default: memo(module.YouTubeMusicTab) })));
+const StreamingTab = lazy(() => import("./views/StreamingTab").then((module) => ({ default: memo(module.StreamingTab) })));
 const TonightTab = lazy(() => import("./views/Tonight").then((module) => ({ default: module.Tonight })));
 const DiscordTab = lazy(() => import("./views/DiscordTab").then((module) => ({ default: module.DiscordTab })));
 const MusicStageHost = lazy(() => import("./components/MusicStageHost").then((module) => ({ default: module.MusicStageHost })));
@@ -1413,7 +1415,7 @@ export function App() {
   const padHaptics = useStore((s) => s.settings?.aster?.padHaptics !== false);
   useEffect(() => { setPadHaptics(padHaptics); }, [padHaptics]);
   useEffect(() => {
-    document.documentElement.style.setProperty("--accent", accent);
+    fadeAccent(accent, coverAccent);
     updateRuntimeIcon(accent);
     // Andrea, 14 Dec: the DualSense light bar takes the accent colour, the automatic one too, as it changes.
     setPadLight(accent);
@@ -1459,7 +1461,8 @@ export function App() {
   }, []);
 
   const viewActive =!detailsId && !overlay && !musicFullscreen && !menuGame && !youtubeInFront;
-  useFocusedTileAccent(view, viewActive && ["apps", "music", "spotify", "youtubeMusic", "streaming"].includes(view));
+  const coverAccent = viewActive && ["apps", "music", "spotify", "youtubeMusic", "streaming"].includes(view);
+  useFocusedTileAccent(view, coverAccent);
   const navigationAvailable = loaded && !setup && !launching && !license.request && !updateShown && !welcomeVisible &&
     !introPlaying && !cinemaPlayerOpen && !newsReaderOpen && !incomingCall && !emulationLoading && !textEntry;
   const shellShortcuts = navigationAvailable && viewActive;

@@ -581,7 +581,13 @@ fn take_away(folder: &Path) -> Result<(), &'static str> {
         record.complete = false;
         let _ = save_record(folder, &record);
     }
+    // The player put an OptiScaler of their own over Aster's: the settings beside it are theirs too.
+    let own_copy = record.files.iter().find(|file| file.path == record.proxy).and_then(|file| Some((file, file.sha256.as_deref()?)))
+        .is_some_and(|(file, known)| hash(&folder.join(&file.path)).is_ok_and(|now| now != known))
+        && !std::fs::read(folder.join(SETTINGS)).is_ok_and(|bytes| String::from_utf8_lossy(&bytes).lines().any(|line| line.split_once('=')
+            .is_some_and(|(key, value)| key.trim().eq_ignore_ascii_case("OptiDllPath") && value.trim() == FOLDER)));
     let remove = |file: &Placed| -> std::io::Result<()> {
+        if own_copy && file.sha256.is_none() { return Ok(()); }
         let path = folder.join(&file.path);
         let part = with_part(&path);
         if part.exists() { std::fs::remove_file(part)?; }
@@ -630,7 +636,9 @@ fn condition(folder: &Path, record: &Record) -> Condition {
     match hash(&library) {
         Ok(now) if Some(now.as_str()) == known => {}
         Ok(_) => return Condition::Replaced,
-        Err(_) => return Condition::Missing,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Condition::Missing,
+        // Held by something for a moment: nothing is said of it now.
+        Err(_) => return Condition::Good,
     }
     if record.files.iter().all(|file| folder.join(&file.path).is_file()) { Condition::Good } else { Condition::Missing }
 }
@@ -959,6 +967,7 @@ fn check(app: &AppHandle, id: &str, place: &Place) {
             if again { crate::log::info(&format!("optiscaler: missing files put back for {id}")); }
             // Aster's own copy is missing, which is no fault of the game: it comes back once there is one.
             else if unpacked().is_none() && choice(app, id).is_some_and(|choice| choice.automatic) { take_out(app, id, place); }
+            else if unpacked().is_none() { crate::log::warn(&format!("optiscaler: Aster's own copy is missing, {id} is left as it is this time")); }
             else { give_up(app, id, &folder, "changed"); }
         }
     }
@@ -1018,6 +1027,8 @@ pub(crate) fn not_started(app: &AppHandle, id: &str) {
     let Some(before) = read_record(&folder).filter(|record| automatic || !record.proven) else { return };
     let (app, id) = (app.clone(), id.to_owned());
     std::thread::spawn(move || {
+        // The launch was no longer waited for, and the game is there all the same.
+        if running(&app, &id) { return; }
         if before.proven {
             // The game worked with it: once may be its own fault. If it happens again before a good session, it goes.
             let _one = FILES.lock().unwrap_or_else(|error| error.into_inner());

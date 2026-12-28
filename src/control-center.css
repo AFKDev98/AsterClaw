@@ -24,12 +24,12 @@ html.aster-control-center-window, html.aster-control-center-window body,
 .game-veil.is-cut { transition: none; }
 /* Once the center is opaque, skip painting the covered views and hero until its exit fade. Under the sheet nothing
    of the scene can be seen for the whole game: its pictures leave the graphics memory and nothing in it moves. */
-.app:is([data-shows~="top-cc-fullscreen-data-covers-background"][data-shows~="top-cc-fullscreen-data-covers-background"], :has(> .game-veil.is-on))
+.app:is([data-shows~="top-cc-fullscreen-data-covers-background"][data-shows~="top-cc-fullscreen-data-covers-background"], [data-shows~="top-game-veil-is-on"][data-shows~="top-game-veil-is-on"])
   > .aster-scene:not([data-dashboard-preview]) > :is(.bg, .view),
-.app:has(> .game-veil.is-on) > .aster-scene:not([data-dashboard-preview]) > .topbar { content-visibility: hidden; }
+.app[data-shows~="top-game-veil-is-on"][data-shows~="top-game-veil-is-on"] > .aster-scene:not([data-dashboard-preview]) > .topbar { content-visibility: hidden; }
 /* The full-screen player is above the sheet, so it stays drawn: it is what is seen beside a smaller window and in the
    first frame on the way back. Behind a game it only stands still, and goes on from the same point. */
-.app:has(> .game-veil.is-on) > .np-stage :is(.np-original-glow, .np-original-cover-spin) { animation-play-state: paused; }
+.app[data-shows~="top-game-veil-is-on"][data-shows~="top-game-veil-is-on"] > .np-stage :is(.np-original-glow, .np-original-cover-spin) { animation-play-state: paused; }
 
 .cc-fullscreen .cc {
   transition: none; /* Motion owns the slide, including interrupted exits. */

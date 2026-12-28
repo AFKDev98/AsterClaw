@@ -64,7 +64,8 @@ function useSessionAchievements(game: Game, requested = false) {
   const supported = !isCatalog(game) && !isStoreItem(game) && achievementSource(game);
   const canLoad = supported && (requested || (game.source === "steam" || game.source === "xbox" ? !!(credentials || game.achievements) : true));
   const allowPublicCatalog = game.source === "epic" && requested;
-  const cacheKey = allowPublicCatalog ? `${game.id}|catalog` : game.id;
+  const language = useStore((state) => state.settings?.language ?? "");
+  const cacheKey = `${game.id}|${language}${allowPublicCatalog ? "|catalog" : ""}`;
   const [revision, setRevision] = useState(0);
   const session = useStore(() => game.source === "steam" ? steamAchievementSession() : 0);
   const [state, setState] = useState(() => ({

@@ -670,20 +670,22 @@ function GameMenuPages({ game, onClose }: { game: Game; onClose: () => void }) {
       setSaving(false);
     }
   };
-  // On for every game while the switch in Settings is on. Only a «no» is written down, under the name it had when the
-  // same choice was about Aster's compositor.
-  const inGame = useInGame(page === "properties" && !appMenu);
-  const turnedOff = !!prefs?.gameCompositorOff?.[current.id];
+  // On for every game while the switch in Settings is on, except the ones with an anti-cheat. A «no» is written down, under
+  // the name it had when the same choice was about Aster's compositor, and so is a «yes»: an
+  // anti-cheat found later must not take it back.
+  const inGame = useInGame(page === "properties" && !appMenu, current.id);
+  const insideChoice = prefs?.gameCompositorOff?.[current.id];
+  const turnedOff = insideChoice ?? inGame.guarded;
   // After a crash Aster leaves the game alone by itself: the switch says so, and one press tries again.
   const notInside = turnedOff || inGame.out.includes(current.id);
   const toggleInside = async () => {
     setSaving(true);
     try {
-      if (notInside && !turnedOff) return await inGame.again(current.id);
+      if (inGame.out.includes(current.id)) await inGame.again(current.id);
+      if (notInside && !turnedOff) return;
       await commitSettings((settings) => {
         const next = { ...settings.aster?.gameCompositorOff };
-        if (notInside) delete next[current.id];
-        else next[current.id] = true;
+        next[current.id] = !notInside;
         return { ...settings, aster: { ...settings.aster, gameCompositorOff: next } };
       });
       await inGame.refresh();
@@ -845,7 +847,8 @@ function GameMenuPages({ game, onClose }: { game: Game; onClose: () => void }) {
       note: t("Some games recognize only the Xbox 360 controller. If the controller does nothing in this game, choose Xbox 360.") }] : []),
     // Andrea, 27 Dec: only with the switch in Settings on, and on by itself. Turned off, it is remembered, and Aster
     // leaves the game's window as the game made it too: so a «no» can always be taken back here.
-    ...(libraryGame && !appMenu && !current.site && (inGame.on || notInside) ? [{ id: "property-in-game",
+    ...(libraryGame && !appMenu && !current.site && (insideChoice !== undefined || inGame.known) &&
+      (inGame.on || insideChoice || inGame.out.includes(current.id)) ? [{ id: "property-in-game",
       label: "Aster Vision", icon: glyph.vision, checked: !notInside,
       note: t("Shows notifications, the Control Center and the performance overlay even over games in exclusive fullscreen. If a game has an anti-cheat or causes problems, turn it off in its Properties."),
       run: () => { if (!saving) void toggleInside(); } }] : []),

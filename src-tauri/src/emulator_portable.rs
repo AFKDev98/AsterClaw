@@ -58,20 +58,22 @@ const RETROARCH_CORES: DownloadSource = DownloadSource {
     bytes: 229_761_684,
 };
 const RETROARCH_PLATFORMS: &[(&str, &str, &[&str])] = &[
-    ("sega-cd", "genesis_plus_gx_libretro.dll", &["chd", "cue"]),
+    ("sega-cd", "genesis_plus_gx_libretro.dll", &["chd", "cue", "iso"]),
+    // Only the games Mednafen cannot open (saturn_chd.rs). No format is listed, so setup keeps Saturn on Mednafen.
+    ("saturn", "mednafen_saturn_libretro.dll", &[]),
     ("fbneo", "fbneo_libretro.dll", &["zip", "7z"]),
     ("dos", "dosbox_pure_libretro.dll", &["dosz", "zip"]),
     ("scummvm", "scummvm_libretro.dll", &["scummvm"]),
-    ("nes", "fceumm_libretro.dll", &["nes", "unif", "unf"]),
-    ("fds", "fceumm_libretro.dll", &["fds"]),
-    ("snes", "snes9x_libretro.dll", &["sfc", "smc", "swc", "fig"]),
-    ("gb", "mgba_libretro.dll", &["gb"]),
-    ("gbc", "mgba_libretro.dll", &["gbc"]),
+    ("nes", "fceumm_libretro.dll", &["nes", "unif", "unf", "zip", "7z"]),
+    ("fds", "fceumm_libretro.dll", &["fds", "zip", "7z"]),
+    ("snes", "snes9x_libretro.dll", &["sfc", "smc", "swc", "fig", "zip", "7z"]),
+    ("gb", "mgba_libretro.dll", &["gb", "zip", "7z"]),
+    ("gbc", "mgba_libretro.dll", &["gbc", "zip", "7z"]),
     ("gba", "mgba_libretro.dll", &["gba", "zip", "7z"]),
-    ("n64", "mupen64plus_next_libretro.dll", &["n64", "v64", "z64"]),
-    ("nds", "melondsds_libretro.dll", &["nds"]),
-    ("master-system", "genesis_plus_gx_libretro.dll", &["sms"]),
-    ("mega-drive", "genesis_plus_gx_libretro.dll", &["gen", "mdx", "md", "smd", "bin"]),
+    ("n64", "mupen64plus_next_libretro.dll", &["n64", "v64", "z64", "zip", "7z"]),
+    ("nds", "melondsds_libretro.dll", &["nds", "zip", "7z"]),
+    ("master-system", "genesis_plus_gx_libretro.dll", &["sms", "zip", "7z"]),
+    ("mega-drive", "genesis_plus_gx_libretro.dll", &["gen", "mdx", "md", "smd", "bin", "zip", "7z"]),
 ];
 
 pub(crate) fn retroarch_extensions(platform: &str) -> &'static [&'static str] {
@@ -809,6 +811,8 @@ fn build_contents(stage: &Path, package: &Package, archive: File, cores: Option<
     } else if package.id == "duckstation" {
         crate::emulators::duckstation_video::initialize_portable(&contents).map_err(|error| error.to_owned())?;
     }
+    // It starts with XAudio already: the driver chosen in Settings before the next start of Aster stays.
+    if package.id == "retroarch" { let _ = fs::write(contents.join(".aster-audio-xaudio"), ""); }
     fs::write(contents.join(PACKAGE_MARK), package.source.key()).map_err(|_| FAILED)?;
     Ok(contents)
 }
@@ -877,6 +881,11 @@ fn program_file(path: &Path) -> bool {
 fn shipped_folders(id: &str) -> &'static [&'static str] {
     match id {
         "xbased" => &["mods", "cheats", "shaders", "fonts", "licenses"],
+        // Game databases, controller lists and the like, read by the emulator and never written by it.
+        "duckstation" | "pcsx2" => &["resources"],
+        "ppsspp" => &["assets"],
+        "dolphin" => &["Sys"],
+        "mame" => &["hash", "plugins"],
         _ => &[],
     }
 }
@@ -923,7 +932,9 @@ fn carry_user_data_except(old: &Path, new: &Path, merge: bool, profile_root: &Pa
             if !(keeps_settings(relative) || player_data(relative) && !program_file(relative)) || entry.file_name() == PACKAGE_MARK
                 || shipped(relative, fresh_wins) { continue; }
             fs::remove_file(&to)?;
-        } else if merge && program_file(&from) {
+        // Cores the player downloaded in RetroArch are theirs, unlike an old library of the program itself.
+        } else if merge && program_file(&from)
+            && !from.parent().and_then(Path::file_name).is_some_and(|folder| folder.eq_ignore_ascii_case("cores")) {
             continue;
         }
         // The same file under a second name: nothing is copied, so gigabytes of saves and installed games take
@@ -1009,6 +1020,8 @@ fn replace_when<G>(root: &Path, target: &Path, fresh: &Path, ready: impl FnOnce(
         flush_tree(fresh)?;
         let before = tree(target)?;
         carry_user_data_except(target, fresh, true, target, shipped_folders(name))?;
+        // The settings that came along are the old ones: only the old folder knows whether they were moved to XAudio.
+        if !target.join(".aster-audio-xaudio").exists() { let _ = fs::remove_file(fresh.join(".aster-audio-xaudio")); }
         let mut receipt = OpenOptions::new().write(true).create_new(true).open(fresh.join(UPDATE_RECEIPT))?;
         receipt.write_all(backup_name.as_bytes())?;
         receipt.sync_all()?;

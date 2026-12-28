@@ -199,7 +199,7 @@ test("per-console browser clears setup and leaves text input in front", () => {
 test("an idle game viewer hides the whole footer and disables both interactive groups", () => {
   const styles = read("./styles.css");
   const hints = read("./components/Hints.tsx");
-  assert.ok(hints.includes("singleLine || tutorial ? undefined : top?.viewer"));
+  assert.ok(hints.includes("singleLine || tutorial || holding ? undefined : top?.viewer"));
   assert.ok(hints.includes('inert={viewer === "idle" || undefined}'));
   const active = styles.split(".app > .hintbar[data-viewer] {")[1].split("}")[0];
   const idle = styles.split('.app > .hintbar[data-viewer="idle"] {')[1].split("}")[0];

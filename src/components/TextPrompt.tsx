@@ -24,13 +24,15 @@ type TextPromptProps = {
   inputPriority?: number;
   presentation?: "onboarding";
   portalHost?: HTMLElement;
+  /** The document it is asked in: the Control Center's own window over a game. */
+  page?: Document;
 };
 
 export function TextPrompt({ presentation, ...props }: TextPromptProps) {
   return presentation === "onboarding" ? <OnboardingTextPrompt {...props} /> : <InlineTextPrompt {...props} />;
 }
 
-function InlineTextPrompt({ title, hint, initial, onDone, masked, multiline, maxLength, passHome, inputPriority }: TextPromptProps) {
+function InlineTextPrompt({ title, hint, initial, onDone, masked, multiline, maxLength, passHome, inputPriority, page }: TextPromptProps) {
   const [value, setValue] = useState(initial);
   const input = useRef<HTMLInputElement>(null);
   const textArea = useRef<HTMLTextAreaElement>(null);
@@ -46,7 +48,7 @@ function InlineTextPrompt({ title, hint, initial, onDone, masked, multiline, max
   };
   return <InlineKeyboard field={multiline ? textArea : input} value={value} onChange={setValue}
     restoreOnCancel={false} onConfirm={(text) => onDone(text.trim())} onCancel={() => onDone(null)}
-    multiline={multiline} maxLength={maxLength} passHome={passHome} inputPriority={inputPriority}>
+    multiline={multiline} maxLength={maxLength} passHome={passHome} inputPriority={inputPriority} page={page}>
     <div className="aster-inline-field">
       <label htmlFor={id}>{title}</label>
       <div className="aster-keyboard-input-wrap">
@@ -114,7 +116,7 @@ function OnboardingTextPrompt({
     const r = kb.handle(a, repeat, phase);
     return r === false ? "silent" : r;
   }, inputPriority, true, (action) => !closing && !submitting && repeatKeyboardButton(action));
-  const hints = useKeyboardHints(multiline);
+  const hints = useKeyboardHints(multiline, kb.canPaste);
   useHints([...hints, ["b", "Cancel"]], inputPriority);
   const handleKey = (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     if (multiline && (event.key === "ArrowUp" || event.key === "ArrowDown")) event.stopPropagation();

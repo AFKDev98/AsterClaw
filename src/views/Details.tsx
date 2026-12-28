@@ -1,3 +1,5 @@
+import { useGameUpdate } from "../storeUpdates";
+import { startStoreUpdate } from "../store";
 import { howLongToBeatIcon, PlaytimeDialog, PlaytimeLabel, usePlaytime } from "../components/Playtime";
 import { ScrollingDescription } from "../components/ScrollingDescription";
 import { isEmulatedGame } from "./libraryView";
@@ -7,7 +9,7 @@ import { AnimatePresence, motion, useIsPresent, usePresence, useReducedMotion } 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, isTauri, toSrc } from "../api";
 import { invoke } from "@tauri-apps/api/core";
-import { artEdge } from "../artLoader";
+import { artEdge, previewSrc } from "../artLoader";
 import { YouTubeTrailerViewer } from "../components/YouTubeTrailerViewer";
 import { youtubeVideoId } from "../gameMedia";
 import { patchAster } from "../aster";
@@ -100,6 +102,11 @@ function ShotPicture({ item, gameId, title, present, focused, screenshot, fallba
   const provider = item.kind === "image" ? item.url : item.thumb;
   const source = provider && !providerFailed ? provider : extracted?.path;
   const resolved = !!source && source === ready;
+  // Up to ten screenshots, 1920 px wide or more, in tiles of 256 (512 in 4K).
+  const [whole, setWhole] = useState(false);
+  const small = item.kind === "image" && source && !whole ? previewSrc(source, 576) : "";
+  // The one in focus is the one that may be opened: its original is on its way before A is pressed.
+  useEffect(() => { if (small && focused && present && source) new Image().src = toSrc(source); }, [small, focused, present, source]);
   const canExtract = item.kind === "video" && ignVideoUrl.test(item.url);
   const language = steamLanguage();
   useEffect(() => {
@@ -139,10 +146,11 @@ function ShotPicture({ item, gameId, title, present, focused, screenshot, fallba
     <span ref={frame} className="shot-picture" data-ready={resolved ? "" : undefined}
       data-poster-origin={resolved ? (source === extracted?.path ? "video" : "provider") : undefined}>
       {screenshot && <span className="shot-screenshot-fallback" aria-hidden="true">
-        <Img srcs={[screenshot]} />
+        <Img srcs={[screenshot]} preview={576} />
       </span>}
-      {source && <img key={source} src={toSrc(source)} alt="" loading="lazy" draggable={false}
+      {source && <img key={source} src={small || toSrc(source)} alt="" loading="lazy" draggable={false}
         onLoad={() => setReady(source)} onError={() => {
+          if (small) { setWhole(true); return; }
           if (source === extracted?.path) { setReady(undefined); return; }
           setProviderFailed(true);
         }} />}
@@ -278,6 +286,8 @@ function dlcChoice(game: Game, dlcs: GameDlc[]): PickerUse {
 /** Two editions stacked: distinct from the game options' lines. */
 const EDITIONS_ICON = <><rect x="8" y="3.5" width="12.5" height="13" rx="2.4" /><path d="M5 7.5v10.6a2.4 2.4 0 0 0 2.4 2.4H16" /></>;
 const PLAY_ICON = <path d="M8 5.5v13l10.5-6.5z" fill="currentColor" stroke="none" />;
+/** Tabler «refresh», the mark updates have in the activities and on the covers. */
+const UPDATE_ICON = <path d="M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4 M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4" />;
 const PAUSE_ICON = <path d="M7 5h3v14H7zM14 5h3v14h-3z" fill="currentColor" stroke="none" />;
 
 /**
@@ -508,6 +518,7 @@ export function Details() {
   const storeGame = useStoreGame(game && game.source === "xbox" && !game.installed && !isCatalog(game) && !game.tags?.includes("external") ? game.id : null);
   const install = useStore((s) => (detailsId ? s.installs[detailsId] : undefined));
   const move = useGameMove(detailsId);
+  const update = useGameUpdate(detailsId);
   useCountdown(install?.phase === "retrying" ? install.retryAt : undefined);
   const steamCancel = useSteamInstallCancel(open ? game : null, install);
   const supportsAchievements = game && !isCatalog(game) && !isStoreItem(game) && achievementSource(game);
@@ -664,11 +675,16 @@ export function Details() {
         { id: "dlc", label: t("DLC"), icon: EDITIONS_ICON, run: () => setPickingDlc(true) });
     }
   }
+  // An update waiting: «Update» stands before «Play». The page still opens on «Play».
+  if (game?.installed && update?.actionable && !install && !move && !uninstalling && !failedEmulator && !running.some((r) => r.id === game.id)) {
+    actions.unshift({ id: "update", label: t("Update"), primary: true, icon: UPDATE_ICON, run: () => startStoreUpdate(update) });
+  }
+  const homeAction = Math.max(0, actions.findIndex((action) => action.id === "play"));
   // The focus follows the action, not its place: when the game starts or stops, the list changes («Close
   // game» comes and goes) and the same place could hold «Uninstall». An action that disappears hands the
-  // focus back to the first one, never to its neighbour.
+  // focus back to «Play», never to its neighbour.
   const byId = actionId ? actions.findIndex((action) => action.id === actionId) : -1;
-  const actionIndex = byId >= 0 ? byId : actionId ? 0 : Math.min(ai, Math.max(0, actions.length - 1));
+  const actionIndex = byId >= 0 ? byId : actionId || !ai ? homeAction : Math.min(ai, Math.max(0, actions.length - 1));
   const focusAction = (n: number) => { setAi(n); setActionId(actions[n]?.id); };
   useEffect(() => { if (actionId && byId < 0) { setArmed(false); setActionId(undefined); setAi(0); } }, [actionId, byId]);
   const focusedAction = zone === "actions" ? actionIndex : null;

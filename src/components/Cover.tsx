@@ -7,6 +7,8 @@ import { installBarPercent, placeholderHue } from "../util";
 import { BAG_ICON, DOWNLOAD, SourceIcon } from "./Glyph";
 import { Img } from "./Img";
 import { CoverTag } from "./CoverTag";
+import { AsterIcon } from "./AsterIcon";
+import { useGameUpdate } from "../storeUpdates";
 import { artEdge, isScalableArt, thumbSrc } from "../artLoader";
 import { gogPortraitSources, isUninstalledGog, knownGogPortrait, useGogCover } from "../gogCover";
 
@@ -142,6 +144,7 @@ export const Cover = memo(function Cover({
   const progress = install && installBarPercent(install);
   const pcSquare = useStore((s) => !storeArtwork && isGame(game) && s.settings?.aster?.gameCoverShape === "square");
   const search = searchResult !== undefined;
+  const update = useGameUpdate(game.installed && !install ? game.id : undefined);
   const buy = searchResult === "buy";
   const square = search || (shape ? shape === "square" : alwaysSquare || pcSquare);
   const emulation = Boolean(shape || game.emulationPlatform);
@@ -172,7 +175,7 @@ export const Cover = memo(function Cover({
     <div className={`cover ${square ? "game-cover-square" : ""} ${isGame(game) ? "game-cover" : ""} ${focused ? "is-focused" : ""} ${game.installed ? "" : "is-uninstalled"} ${className}`} onClick={onClick && (() => onClick(game))} data-id={game.id}
       ref={focused ? shelfFocus : undefined}
       role={shelfFocus ? "button" : undefined} tabIndex={shelfFocus && focused ? -1 : undefined}
-      aria-label={shelfFocus ? [game.name, t(game.installed ? "Installed" : "Not installed")].join(", ") : undefined}
+      aria-label={shelfFocus ? [game.name, t(game.installed ? "Installed" : "Not installed"), ...(update ? [t("Update available")] : [])].join(", ") : undefined}
       data-ui-click={onClick ? "" : undefined} data-ui-context={onOptions ? "" : undefined}
       style={!square && aspect ? { "--cover-aspect": aspect } as React.CSSProperties : undefined}
       onContextMenu={onOptions && ((event) => {
@@ -211,6 +214,7 @@ export const Cover = memo(function Cover({
             {(showStore || showPass) && <span className={`cover-store${showPass ? " is-pass" : ""}`}>{showPass ? <><SourceIcon source="xbox" />Game Pass</> : <SourceIcon source={game.source} />}</span>}
           </span>
         )}
+        {update && <span className="cover-update" role="img" aria-label={t("Update available")}><AsterIcon name="libraryRefresh" /></span>}
         {showFavorite && (
           <span className="cover-fav" aria-label={t("Favorited")}>
             <svg viewBox="0 0 24 24"><path d="M12 3.5l2.5 5.4 5.9.6-4.4 4 1.3 5.8L12 16.4l-5.3 2.9L8 13.5l-4.4-4 5.9-.6z" /></svg>

@@ -9,6 +9,7 @@ import "./design/aster-ui.css";
 import "./cover-life.css";
 import { App } from "./App";
 import { api } from "./api";
+import { loadLanguage } from "./i18n";
 import { startupMark } from "./startupTrace";
 import { watchSurfaces } from "./surfaceMarks";
 
@@ -45,5 +46,6 @@ if (new URLSearchParams(location.search).get("overlay") === "external-keyboard")
   void import("./components/AppHints").then(({ AppHints }) => root.render(<AppHints />));
 } else {
   startupMark("module-ready");
-  root.render(<StrictMode><App /></StrictMode>);
+  // The strings are in a file of their own: the first screen waits for it, or it would start in English.
+  void loadLanguage().then(() => root.render(<StrictMode><App /></StrictMode>));
 }

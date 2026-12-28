@@ -2,7 +2,7 @@ import { setNowPlayingPadLight } from "../padLight";
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { language, t } from "../i18n";
-import { Layer, useInput, type Action } from "../input";
+import { Layer, useHomeHold, useInput, type Action } from "../input";
 import { ScopedHintBar, type Hint } from "./Hints";
 import { stageText } from "../locales/now-playing-stage";
 import { useStore } from "../store";
@@ -77,7 +77,7 @@ function WeatherSummary() {
   const description = Number.isFinite(weather.weather_code) ? t(weatherConditionName(weather.weather_code)) : "";
   const label = [name, description, temperature].filter(Boolean).join(" · ");
   return <span className="np-weather" role="img" aria-label={label} title={label}>
-    {description && <WeatherMark code={weather.weather_code} />}
+    {description && <WeatherMark code={weather.weather_code} isDay={typeof weather.is_day === "number" ? weather.is_day === 1 : undefined} />}
     <b>{temperature}</b>
   </span>;
 }
@@ -170,6 +170,7 @@ export function NowPlayingStage({
   }, [active, wakeControls]);
 
   const [hintsShown, setHintsShown] = useState(false);
+  const holding = !!useHomeHold();
   const hintsTimer = useRef(0);
   const wakeHints = useCallback(() => {
     setHintsShown(true);
@@ -307,7 +308,7 @@ export function NowPlayingStage({
           </div>}
         </div>
       </motion.div>}
-      {hintsShown && <motion.div className="np-stage-hints" key="hints"
+      {(hintsShown || holding) && <motion.div className="np-stage-hints" key="hints"
         initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: .3, ease: "easeInOut" }}>
         <ScopedHintBar items={hints} onAction={(action) => { handle(action); }} />
       </motion.div>}

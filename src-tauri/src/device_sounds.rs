@@ -12,7 +12,7 @@ use std::{process::{Child, Command, Stdio}, sync::Mutex};
 /// Windows' sound events for a device arriving and leaving, and the file Aster gives each.
 const EVENTS: [(&str, &str); 2] = [("DeviceConnect", "device-connect.wav"), ("DeviceDisconnect", "device-disconnect.wav")];
 /// Windows' own sounds, kept while Aster's are in place. Present means Aster's are in place.
-const SAVED: &str = "device-sounds-windows.txt";
+pub(crate) const SAVED: &str = "device-sounds-windows.txt";
 pub const GUARD_ARG: &str = "--restore-device-sounds-on-exit";
 
 #[cfg(windows)]
@@ -155,12 +155,14 @@ pub fn start(data: &Path) {
     // Still there: Aster ended before putting Windows' back, and what it holds is still Windows' own choice.
     let saved = match std::fs::read_to_string(&saved_path) {
         Ok(text) => decode(&text),
-        Err(_) => {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let saved: Vec<Saved> = EVENTS.iter().filter_map(|(event, _)| read(event)).filter(|value| !is_silent(&value.bytes)).collect();
             if saved.is_empty() { return; }
-            if std::fs::write(&saved_path, encode(&saved)).is_err() { crate::log::warn("device sounds: could not keep Windows' own; left as they are"); return; }
+            if crate::store::write_whole(&saved_path, encode(&saved).as_ref()).is_err() { crate::log::warn("device sounds: could not keep Windows' own; left as they are"); return; }
             saved
         }
+        // It holds Windows' own choice: read again as if there were none, Aster's sounds would take its place for good.
+        Err(_) => { crate::log::warn("device sounds: Windows' own can't be read now; left as they are"); return; }
     };
     for value in &saved {
         let Some((_, file)) = EVENTS.iter().find(|(event, _)| *event == value.event) else { continue };

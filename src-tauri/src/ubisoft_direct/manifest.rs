@@ -250,7 +250,7 @@ pub(crate) fn keep_connect_record(install_dir: &std::path::Path, previous: Optio
     let path = install_dir.join("uplay_install.state");
     if id.is_empty() || std::fs::read(&path).ok().as_deref() == Some(previous) { return; }
     let record = if first_string_field(previous, 1).as_deref() == Some(id) { Some(previous.to_vec()) } else { carried_state(previous, id) };
-    if let Some(record) = record { let _ = std::fs::write(path, record); }
+    if let Some(record) = record { let _ = crate::store::write_whole(&path, &record); }
 }
 
 fn carried_state(previous: &[u8], manifest_id: &str) -> Option<Vec<u8>> {

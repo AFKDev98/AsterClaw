@@ -23,7 +23,7 @@ import { gamePassGames, isGame, isPassTitle, openGameDetails, openGameMenu, open
 import type { Game, Source } from "../types";
 import { SOURCE_NAME } from "../util";
 import { useJustifiedRows, useLibraryRows } from "./libraryRows";
-import { consoleAspect, hasWideBoxes, PORTRAIT_ASPECT, useEmulationCoverAspects } from "../emulationCovers";
+import { consoleAspect, hasLandscapeBoxes, hasWideBoxes, PORTRAIT_ASPECT, useEmulationCoverAspects } from "../emulationCovers";
 import { uniqueGames } from "./Browse";
 import { GamePassMark } from "../components/GamePassMark";
 import { EmulationConsoleMark, emulationConsoleName, emulationConsoleOrder, hasExtendedConsoleLogo } from "../components/EmulationConsoleMark";
@@ -506,7 +506,7 @@ export function Library({ active, custom, emulation = false }: { active: boolean
         <div className="grid-scroll library-windowed-scroll" ref={scroller} onScroll={onScroll}>
           <div className={`library-scroll-range ${range ? "is-measured" : ""}`} style={range}>
             <div className={`grid library-windowed-grid${tileAspects ? " is-justified" : ""}`} ref={grid} key={page} data-dir={dir} style={position}
-              data-wide-boxes={(emulation && hasWideBoxes(aspects, filter.console)) || undefined}>
+              data-wide-boxes={original && hasLandscapeBoxes(aspects, filter.console) ? "landscape" : (emulation && hasWideBoxes(aspects, filter.console)) || undefined}>
               {(tileEdge ? tiles.slice(start, end) : []).map((x, offset) => {
                 const n = start + offset;
                 if (x.kind === "game") {

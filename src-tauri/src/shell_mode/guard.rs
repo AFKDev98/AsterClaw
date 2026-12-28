@@ -46,7 +46,7 @@ pub struct Limits {
 pub const LIMITS: Limits = Limits {
     stall: Duration::from_secs(30), ui: Duration::from_secs(90),
     quick: Duration::from_secs(120), max_starts: 3,
-    chord: Duration::from_millis(1500), ask: Duration::from_secs(5), handoff: Duration::from_secs(40),
+    chord: Duration::from_millis(1500), ask: Duration::from_secs(5), handoff: Duration::from_secs(60),
     end: Duration::from_secs(5),
     desktop_retry: Duration::from_secs(5), desktop_tries: 3, skip_after: 2, step_cap: Duration::from_secs(2),
 };

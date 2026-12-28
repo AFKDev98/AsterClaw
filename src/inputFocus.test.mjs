@@ -4,22 +4,25 @@ import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
 import { HOME_BUTTONS, chordOwnsInput, homeButtonsDown, homeShortcutIndex } from "./homeShortcut.ts";
 import { focusedLevel, horizontalRepeater } from "./rightStick.ts";
+import { holdResidual } from "./holdSpring.ts";
 import { runInNewContext } from "node:vm";
 
 // Run the actual polling loop, SDL mapping and browser fallback with a manual frame clock.
 const input = readFileSync(new URL("./input.ts", import.meta.url), "utf8");
-const source = input.slice(input.indexOf("const BUTTONS:"), input.indexOf("/** Stops any rumble"))
+const source = input.slice(input.indexOf("export const HOME_HOLD_MS"), input.indexOf("// ---- Which device")) + input.slice(input.indexOf("const BUTTONS:"), input.indexOf("/** Stops any rumble"))
   + input.slice(input.indexOf("function bindInputWindow("), input.indexOf("export function bindPanelInput("));
 const script = stripTypeScriptTypes(source.replace(/^export /gm, ""));
-function controller() {
+function controller(home = false) {
+  let priority = 10;
   let time = 0, focus = true, pads = [];
-  const events = [], stick = [], handlers = {};
+  const events = [], homes = [], stick = [], handlers = {};
   const document = { hasFocus: () => focus, hidden: false, documentElement: { toggleAttribute() {} },
     addEventListener(name, fn) { handlers[name] = fn; } };
-  const window = { document, navigator: { getGamepads: () => pads }, requestAnimationFrame() {},
+  const window = { document, navigator: { getGamepads: () => pads }, requestAnimationFrame() {}, setTimeout() {}, clearTimeout() {},
     addEventListener(name, fn) { handlers[name] = fn; } };
-  const entry = { repeatPad: { current: () => true }, verticalStick: { current: (value) => stick.push(value) } };
-  const api = runInNewContext(script + "\nbindInputWindow(window); ({ poll, setNativeNavigation, setBackgroundInput, configureHomeShortcut })", {
+  const entry = { repeatPad: { current: (action) => !home || action !== "b" }, verticalStick: { current: (value) => stick.push(value) } };
+  const api = runInNewContext(script + "\nbindInputWindow(window); ({ poll, setNativeNavigation, setBackgroundInput, configureHomeShortcut, hold: () => homeHold, way: (go) => { homeWay = go; } })", {
+    holdResidual, textEntryActive: () => false, focusedEditableField: () => false, topPriority: () => priority,
     HOME_BUTTONS, chordOwnsInput, homeButtonsDown, homeShortcutIndex,
     window, document, focusedLevel, horizontalRepeater, entries: [entry], leadEntry: () => entry, performance: { now: () => time },
     dispatch: (action, repeat, _, phase) => { events.push([action, repeat, phase]); return entry; },
@@ -29,7 +32,9 @@ function controller() {
     deferredBrowserInput: null, browserClaim: null, onKey() {}, onMouseSide() {}, markActivity() {},
     installMouseIdle() {}, lastInput: 0,
   });
+  if (home) api.way(() => homes.push(time));
   return {
+    homes, hold: api.hold, layer: (value) => { priority = value; }, way: api.way,
     events, stick, focus: (value) => { focus = value; }, blur() { focus = false; handlers.blur(); },
     background: () => api.setBackgroundInput(() => true),
     shortcut: api.configureHomeShortcut,
@@ -96,6 +101,69 @@ test("no delay at startup, at background startup or after a fresh neutral SDL sa
   const bg = controller();
   bg.background(); bg.tick(0); bg.blur(); bg.sdl(1); bg.tick(1);
   assert.deepEqual(bg.events, [["a", false, "press"]]);
+});
+
+test("where Back can return Home, a tap goes back on release and a hold goes Home once", () => {
+  const p = controller(true);
+  p.sdl(0); p.tick(0);
+  p.sdl(2); p.tick(10); p.tick(100);
+  assert.deepEqual(p.events, []);
+  assert.equal(p.hold(), undefined);
+  p.sdl(0); p.tick(120);
+  assert.deepEqual(p.events, [["b", false, "press"]]);
+  p.sdl(2); p.tick(1000); p.tick(1290);
+  assert.equal(p.hold(), undefined);
+  p.tick(1310);
+  assert.equal(p.hold().started, 1000);
+  p.tick(1740);
+  assert.deepEqual(p.homes, []);
+  p.tick(1755); p.tick(4500); p.sdl(0); p.tick(4600);
+  assert.deepEqual(p.homes, [1755]);
+  assert.equal(p.events.length, 1);
+});
+
+test("Back let go halfway goes nowhere, and pressed again starts from where the ring is", () => {
+  const p = controller(true);
+  p.sdl(0); p.tick(0);
+  p.sdl(2); p.tick(10); p.tick(320); p.tick(600);
+  p.sdl(0); p.tick(610);
+  assert.equal(p.hold(), undefined);
+  p.sdl(2); p.tick(660);
+  const left = 600 * holdResidual(50);
+  assert.ok(Math.abs(p.hold().started - (660 - left)) < 1e-6);
+  p.tick(660 + 750 - left - 5);
+  assert.deepEqual(p.homes, []);
+  p.tick(660 + 750 - left + 5);
+  assert.equal(p.homes.length, 1);
+  p.sdl(0); p.tick(3000);
+  // Once the ring has opened again a new press starts from nothing.
+  p.sdl(2); p.tick(3100); p.tick(3700); p.sdl(0); p.tick(3710);
+  p.sdl(2); p.tick(4800); p.tick(4900);
+  assert.equal(p.hold(), undefined);
+  p.sdl(0); p.tick(4910);
+  assert.deepEqual(p.events, [["b", false, "press"]]);
+});
+
+test("a tap right after a hold that was let go is a tap, also while the ring is still opening", () => {
+  const p = controller(true);
+  p.sdl(0); p.tick(0);
+  p.sdl(2); p.tick(10); p.tick(700); p.sdl(0); p.tick(710);
+  p.sdl(2); p.tick(760);
+  assert.ok(p.hold());
+  p.sdl(0); p.tick(860);
+  assert.deepEqual([p.hold(), p.homes, p.events], [undefined, [], [["b", false, "press"]]]);
+});
+
+test("a held Back ends with the focus, with a dialog that opens and with the way Home", () => {
+  for (const end of [(p) => { p.blur(); p.tick(500); p.focus(true); }, (p) => p.layer(40), (p) => p.way(undefined)]) {
+    const p = controller(true);
+    p.sdl(0); p.tick(0); p.sdl(2); p.tick(10); p.tick(400);
+    assert.ok(p.hold());
+    end(p); p.tick(600); p.tick(2500);
+    p.sdl(0); p.tick(2600);
+    assert.equal(p.hold(), undefined);
+    assert.deepEqual([p.homes, p.events], [[], []]);
+  }
 });
 
 test("the return guard leaves navigation and analog input immediate", () => {

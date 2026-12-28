@@ -239,7 +239,11 @@ pub(crate) async fn xbox_saves_note_read() {
 
 /// Adds a `gamedir=` line for each folder that holds Xbox games, so xbased's own game list knows them too.
 fn add_game_folders(settings: &Path, folders: &[String]) -> io::Result<()> {
-    let mut text = fs::read_to_string(settings).unwrap_or_default();
+    // One that can't be read now still holds the player's settings: it is left alone.
+    let mut text = match fs::read_to_string(settings) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        read => read.unwrap_or_default(),
+    };
     let known: Vec<String> = text.lines().filter_map(|line| line.trim().strip_prefix("gamedir"))
         .filter_map(|rest| rest.trim_start().strip_prefix('=')).map(|path| path.trim().to_ascii_lowercase()).collect();
     let mut changed = false;
@@ -249,7 +253,10 @@ fn add_game_folders(settings: &Path, folders: &[String]) -> io::Result<()> {
         text.push_str(&format!("gamedir={folder}\n"));
         changed = true;
     }
-    if changed { fs::write(settings, text)?; }
+    if changed {
+        let temporary = settings.with_extension("aster-new");
+        fs::write(&temporary, text).and_then(|()| fs::rename(&temporary, settings))?;
+    }
     Ok(())
 }
 

@@ -34,6 +34,8 @@ type Leave = (action: () => void, restore?: boolean, showMain?: boolean) => void
 type History = {
   messages: { text: string; mine: boolean; timestamp: number; invite?: number }[];
   elsewhere?: boolean;
+  /** Steam is closed: calls need it open, messages don't. */
+  openSteam?: boolean;
   voiceActive: boolean;
   canVoice: boolean;
   canSend: boolean;
@@ -224,11 +226,12 @@ function useChat(key: string, active: boolean, host: RefObject<HTMLElement | nul
           if (!history.voiceActive && call.active === key) publish({});
         }
       } catch {
-        if (live) setResult({ key });
+        // One missed read keeps the conversation on screen, and the message being written with it.
+        if (live) setResult(last => last?.key === key && last.history ? last : { key });
       } finally { pending = false; }
     }
     void read();
-    const timer = window.setInterval(read, 20_000);
+    const timer = window.setInterval(read, 8_000);
     view.addEventListener("visibilitychange", read);
     return () => {
       live = false;
@@ -280,7 +283,7 @@ function Composer({ contact, refresh, priority }: { contact: FriendView; refresh
       </button>}
     </div>
     {editing && <TextPrompt title={contact.name} hint={t("Write a message…")} initial={draft} maxLength={500}
-      inputPriority={priority + 1} passHome onDone={value => {
+      inputPriority={priority + 1} passHome page={write.current?.ownerDocument} onDone={value => {
         if (value !== null) { setDraft(value); setFailed(false); }
         returning.current = true;
         setEditing(false);
@@ -448,7 +451,7 @@ export function SteamFriendsWidget({ back, leave, priority }: { back: () => void
         <strong>{t(voice.active ? "In voice chat" : "Voice chat")}</strong>
         {voice.active && <span dir="auto">{people.find(p => p.key === voice.active)?.name}</span>}
         {voice.failed && (voice.failed === voice.active || voice.failed === selected?.key) && <small role="alert">{t("Voice chat failed")}</small>}
-        {!voice.active && chat && !chat.history?.canVoice && <small>{chat.history?.elsewhere ? t("Already in another voice chat") : t("Voice chat unavailable")}</small>}
+        {!voice.active && chat && !chat.history?.canVoice && <small>{chat.history?.elsewhere ? t("Already in another voice chat") : t(chat.history?.openSteam ? "Open Steam to use voice chat" : "Voice chat unavailable")}</small>}
       </div>
       {voice.active ? <HangUp /> : selected && chat?.history?.canVoice &&
         <button type="button" className="sf-action" data-sf="voice" aria-disabled={!!voice.pending}

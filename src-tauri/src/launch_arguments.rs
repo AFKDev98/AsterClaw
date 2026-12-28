@@ -92,9 +92,59 @@ pub(crate) async fn game_shortcut_arguments(app: AppHandle, id: String) -> Optio
 
 pub(crate) fn configured(app: &AppHandle, game: &Game) -> Result<Vec<OsString>, String> {
     let state = app.state::<AppState>();
-    let value = configured_text(&state.user.lock().unwrap().settings, &game.id).to_owned();
-    if value.trim().is_empty() || !supported(&state, game) { return Ok(Vec::new()); }
-    parse(&value)
+    let (value, skip) = {
+        let user = state.user.lock().unwrap();
+        (configured_text(&user.settings, &game.id).to_owned(), skips_launcher(&user.settings, &game.id))
+    };
+    let skip = if skip { launcher_skip(game).map(|(_, argument)| argument) } else { None };
+    if value.trim().is_empty() && skip.is_none() || !supported(&state, game) { return Ok(Vec::new()); }
+    let mut arguments = parse(&value)?;
+    if let Some(argument) = skip { add_once(&mut arguments, argument); }
+    Ok(arguments)
+}
+
+/// What the player typed stays as it is; an argument already there is not repeated.
+fn add_once(arguments: &mut Vec<OsString>, argument: &str) {
+    if !arguments.iter().any(|typed| typed.eq_ignore_ascii_case(argument)) { arguments.push(argument.into()); }
+}
+
+fn skips_launcher(settings: &crate::store::Settings, id: &str) -> bool {
+    settings.aster.as_ref().and_then(|aster| aster.get("gameSkipLauncher")?.get(id)?.as_bool()).unwrap_or(false)
+}
+
+/// The games that open their publisher's launcher first and start without it when asked: whose launcher it is,
+/// and the argument it reads. Only where Aster hands the arguments to the game: GOG Galaxy and Epic's client
+/// start their games themselves.
+fn launcher_skip(game: &Game) -> Option<(&'static str, &'static str)> {
+    const RED: (&str, &str) = ("red", "--launcher-skip");
+    const LARIAN: (&str, &str) = ("larian", "--skip-launcher");
+    if !game.installed || game.is_app() || game.site.is_some() { return None; }
+    match &game.launch {
+        Launch::Uri { uri } => match steam_id(game, uri)? {
+            // Cyberpunk 2077 and The Witcher 3; Baldur's Gate 3.
+            1091500 | 292030 => Some(RED),
+            1086940 => Some(LARIAN),
+            _ => None,
+        },
+        Launch::Exe { path, .. } if ["gog", "epic"].contains(&game.source.as_str())
+            && !Path::new(path).file_name().is_some_and(|name| name.eq_ignore_ascii_case("GalaxyClient.exe")) => {
+            let dir = Path::new(game.install_dir.as_deref()?);
+            let has = |file: &str| dir.join(file).is_file();
+            if has("REDprelauncher.exe") && (has("bin/x64/Cyberpunk2077.exe") || has("bin/x64/witcher3.exe")) { Some(RED) }
+            else if has("Launcher/LariLauncher.exe") && has("bin/bg3.exe") { Some(LARIAN) }
+            else { None }
+        }
+        _ => None,
+    }
+}
+
+/// Whose launcher this game can skip, for the toggle in its Properties.
+#[tauri::command]
+pub(crate) async fn game_launcher_skip(app: AppHandle, id: String) -> Option<&'static str> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let game = crate::find_game(&app.state::<AppState>(), &id)?;
+        launcher_skip(&game).map(|(launcher, _)| launcher)
+    }).await.ok().flatten()
 }
 
 pub(crate) fn configured_text<'a>(settings: &'a crate::store::Settings, id: &str) -> &'a str {
@@ -162,5 +212,28 @@ mod tests {
         assert_eq!(args, ["--mode", "safe", r"-profile=D:\My Games\Demo", ""].map(OsString::from));
         assert!(parse("a\nb").is_err());
         assert!(parse(&"x".repeat(2049)).is_err());
+    }
+
+    #[test]
+    fn a_launcher_is_skipped_only_in_its_own_games_and_asked_once() {
+        let steam = |id: u32| {
+            let mut game = Game::new("steam", id.to_string(), "Game", Launch::Uri { uri: format!("steam://rungameid/{id}") });
+            game.installed = true;
+            game
+        };
+        assert_eq!(launcher_skip(&steam(1091500)), Some(("red", "--launcher-skip")));
+        assert_eq!(launcher_skip(&steam(292030)), Some(("red", "--launcher-skip")));
+        assert_eq!(launcher_skip(&steam(1086940)), Some(("larian", "--skip-launcher")));
+        assert_eq!(launcher_skip(&steam(620)), None);
+        let galaxy = Game { installed: true, ..Game::new("gog", "1", "Game", Launch::Exe {
+            path: r"C:\Galaxy\GalaxyClient.exe".into(), args: vec![], cwd: None }) };
+        assert_eq!(launcher_skip(&galaxy), None);
+
+        let mut typed = parse("-windowed --Launcher-Skip").unwrap();
+        add_once(&mut typed, "--launcher-skip");
+        assert_eq!(typed, ["-windowed", "--Launcher-Skip"].map(OsString::from));
+        let mut none = Vec::new();
+        add_once(&mut none, "--launcher-skip");
+        assert_eq!(none, ["--launcher-skip"].map(OsString::from));
     }
 }

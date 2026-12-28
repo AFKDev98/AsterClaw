@@ -1,4 +1,5 @@
 import { useDiscordSession } from "./discord";
+import { useLosslessScaling } from "./losslessScaling";
 import { useStore } from "./store";
 import type { WidgetId } from "./types";
 
@@ -8,5 +9,6 @@ export function useWidgetAvailability() {
   const discord = useDiscordSession();
   const steam = useStore(s => !!s.accounts?.steam?.connected);
   const apps = useStore(s => s.games.some(game => game.kind === "app" && !game.hidden));
-  return (id: WidgetId) => id === "discord" ? discord : id === "steamFriends" ? steam : id === "apps" ? apps : true;
+  const lossless = useLosslessScaling(true).installed;
+  return (id: WidgetId) => id === "discord" ? discord : id === "steamFriends" ? steam : id === "apps" ? apps : id === "lossless" ? lossless : true;
 }

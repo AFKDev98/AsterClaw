@@ -30,10 +30,11 @@ import { useDiscordMusicHold } from "./discord";
 import "./steamFriendNotices";
 import "./musicLastSource";
 import { diveIntoEye, HomeIntro } from "./components/HomeIntro";
-import { homeIntroPlaying, introPupil, useHomeIntroPlaying } from "./homeIntro";
+import { homeIntroPlaying, introPupil, useHomeIntro, useHomeIntroPlaying } from "./homeIntro";
 import { ModeTransition } from "./components/GamingSplash";
 import "./components/startup-welcome.css";
 import { AsterIntro, INTRO_DURATION, STARTUP_INTRO_VARIANT } from "./components/AsterIntro";
+import { WakeIntro } from "./components/WakeIntro";
 import { LaunchOverlay } from "./components/LaunchOverlay";
 import { SaveConflictSheet } from "./components/SaveConflict";
 import { YouTubeSite } from "./components/YouTubeSite";
@@ -57,8 +58,8 @@ import { PadShortcutsNote } from "./components/PadShortcuts";
 import { tabOrder, timeText, TopBar, useClock } from "./components/TopBar";
 import { useShellWeather, type ShellWeather } from "./components/TopBarWeather";
 import { WeatherMark } from "./components/WeatherMark";
-import { api, isTauri, toSrc } from "./api";
-import { cancelPreloads, loadImage, Priority } from "./artLoader";
+import { api, isTauri } from "./api";
+import { cancelPreloads, loadImage, logoSrc, Priority } from "./artLoader";
 import { publishRuntimeMode, refreshRuntimeMode, useRuntimeMode } from "./runtimeMode";
 import { dateText } from "./clock";
 import { updateRuntimeIcon } from "./runtimeIcon";
@@ -72,7 +73,7 @@ import { watchYouTubeMusicSession } from "./youtubeMusicCatalog";
 import { watchInstalledGameThemes } from "./components/GameThemeBatch";
 import { useServiceLinks } from "./serviceLinks";
 import { usePageHidden } from "./hooks";
-import { configureGamingCursor, configureHomeShortcut, homeFromNative, idleFor, Layer, markNativeGuidePresentation, screensaverInputBlocked, setBackgroundInput, setHomeHandler, setPadHaptics, setWakeHandler, startInput, textEntryBlocksHome, useInput, useScreensaverInputBlocked, useTextEntryActive } from "./input";
+import { configureGamingCursor, configureHomeShortcut, homeFromNative, idleFor, Layer, markNativeGuidePresentation, screensaverInputBlocked, setBackgroundInput, setHomeHandler, setPadHaptics, setWakeHandler, startInput, textEntryBlocksHome, useBackHome, useInput, useScreensaverInputBlocked, useTextEntryActive } from "./input";
 import { sound, wakeSound, warmUpSound } from "./sound";
 import { closeMusicStage, useMusic } from "./music";
 import { errorText, languageReady, loadLanguage, setLanguage, t } from "./i18n";
@@ -446,7 +447,7 @@ function useShowcase(ambient: boolean) {
     const prepare = (next: ShowcasePick) => {
       useStore.setState({ showcaseNextVideo: { id: next.id, status: "loading" } });
       const logo = gameById(next.id)?.art.logo[0];
-      const src = logo ? toSrc(logo) : "";
+      const src = logo ? logoSrc(logo) : "";
       cancelPreloads(new Set(src ? [src] : []), Priority.near, "screensaver-logo");
       if (!src) return;
       void loadImage(src, Priority.preload, "screensaver-logo").then((image) => {
@@ -1053,6 +1054,17 @@ export function App() {
       return () => window.clearTimeout(id);
     }
   }, [idle, gameRunning, launching, overlay, gameVeil, controlCenterTarget]);
+  // Under the sheet the scene is not drawn (control-center.css), and what is not drawn cannot keep the focus:
+  // the control that had it gets it back when the sheet goes.
+  const focusUnderVeil = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    if (gameVeil) { focusUnderVeil.current = document.activeElement; return; }
+    const held = focusUnderVeil.current;
+    focusUnderVeil.current = null;
+    if (held instanceof HTMLElement && held.isConnected && document.activeElement === document.body && !held.closest("[inert]")) {
+      held.focus({ preventScroll: true });
+    }
+  }, [gameVeil]);
   const showingLaunch = !!launching && !prefs?.gameMedia?.[launching.id]?.curtain?.hidden;
   const setupStep = useStore((s) => s.setupStep);
   const setup = setupStep !== null;
@@ -1071,6 +1083,8 @@ export function App() {
   const license = useSteamLicense();
   const ambientReady = loaded && welcomePhase === "finished" && !startupError && !setup;
   const watchingTrailer = useStore((s) => s.watching);
+  // The hours asleep are not a quiet spell: the screensaver started at the wake, under the opening.
+  const waking = useHomeIntro((s) => s.waking);
   const emulationSetupOpen = useStore((s) => !!s.emulationSetupCount);
   // Andrea, 11 Dec: from every tab and every game page, except while a film or a series plays (Stremio, or a local
   // file from its downloads), with music full screen, the window manager or the Control Center open, and during
@@ -1079,7 +1093,7 @@ export function App() {
   const ambientAllowed = !idle && !gameRunning && prefs?.ambient !== false && !overlay && !dashboard &&
     !navigationOpen && !navigationClosing && !navigationGuidePending && !controlCenterGuidePending && !incomingCall &&
     !musicFullscreen && !launching && !license.request && hasGames && !updateShown && !youtubeInFront &&
-    !cinemaPlayerOpen && !watchingTrailer && !emulationSetupOpen;
+    !cinemaPlayerOpen && !watchingTrailer && !emulationSetupOpen && !waking;
   const ambientInterrupted = setup || emulationSetupOpen || emulationLoading || newsReaderOpen || !!menuGame || !!license.request;
   const ambient = useAmbient(ambientReady, ambientAllowed, (prefs?.ambientSeconds ?? AMBIENT_AFTER / 1000) * 1000, ambientInterrupted);
   useShowcase(ambient);
@@ -1488,12 +1502,7 @@ export function App() {
     setNavigationClosing(true);
     setNavigationOpen(false);
   };
-  const selectSection = (section: typeof view) => {
-    if (!navigationAvailable || navigationClosing || selectedSection.current !== null) return;
-    selectedSection.current = section;
-    closeNavigation();
-    if (section === view && viewActive && !dashboard) return;
-
+  const showSection = (section: typeof view) => {
     closeMusicStage();
     if (dashboard) {
       setDashboard(false);
@@ -1506,6 +1515,17 @@ export function App() {
     });
     if (section === "settings") openAsterSettings();
   };
+  const selectSection = (section: typeof view) => {
+    if (!navigationAvailable || navigationClosing || selectedSection.current !== null) return;
+    selectedSection.current = section;
+    closeNavigation();
+    if (section === view && viewActive && !dashboard) return;
+    showSection(section);
+  };
+  // Back held returns here from every page and from what a page has opened; never from the Control Center.
+  useBackHome(() => { sound.back(); showSection("home"); }, loaded && !setup && !launching && !license.request && !updateShown &&
+    !welcomeVisible && !introPlaying && !incomingCall && !emulationLoading && !textEntry && !ambient && !youtubeInFront && !shellGuide &&
+    !navigationOpen && !navigationClosing && !dashboard && !dashboardPresent && overlay !== "menu" && (view !== "home" || !viewActive));
   const navigationExit = () => {
     navigationOnScreen.current = false;
     setNavigationClosing(false);
@@ -1698,6 +1718,7 @@ export function App() {
       {!startupError && <div className="home-intro-veil" aria-hidden="true" />}
     </div>}
     <HomeIntro />
+    <WakeIntro theme={introTheme} blocked={welcomeVisible || setup || updateShown || !!launching || youtubeInFront || cinemaPlayerOpen} />
     <ModeTransition />
     </MotionConfig>
   );

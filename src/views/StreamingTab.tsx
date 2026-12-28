@@ -1117,6 +1117,10 @@ function StreamingProfile({ active, profile, setHomeWaiting }: { active: boolean
   closeOnLeave.current = () => {
     setExtrasPopup(undefined);
     setPersonPopup(undefined);
+    setSectionMenu(false);
+    setDownloadAction(null);
+    setFolderPicker(null);
+    setPending(null);
     if (route === "player") closePlayer();
     if (torrentLoading) { closeTransient(); setTorrentLoading(null); }
   };

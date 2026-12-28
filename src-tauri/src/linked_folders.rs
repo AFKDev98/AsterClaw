@@ -521,7 +521,7 @@ pub async fn remove_game(app: AppHandle, id: String) -> Result<(), String> {
     execute(app, Change::RemoveGame(id)).await.map(|_| ())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_linked_game_folders(state: tauri::State<'_, AppState>) -> Vec<FolderView> {
     let cache = state.cache.lock().unwrap();
     views(&state.user.lock().unwrap(), &cache)

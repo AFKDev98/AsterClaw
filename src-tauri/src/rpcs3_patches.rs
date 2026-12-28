@@ -190,8 +190,8 @@ pub(crate) fn enable(root: &Path) -> Result<String, &'static str> {
     if !crate::emulators::rom_discovery::plain_path(&root.join("portable/config")) { return Err(ERROR); }
     let current = match fs::symlink_metadata(&file) {
         Ok(meta) if meta.is_file() => fs::read_to_string(&file).map_err(|_| ERROR)?,
-        Ok(_) => return Err(ERROR),
-        Err(_) => String::new(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        _ => return Err(ERROR),
     };
     let count: usize = entries.values().map(BTreeMap::len).sum();
     match merged(&current, &entries) {
@@ -200,7 +200,7 @@ pub(crate) fn enable(root: &Path) -> Result<String, &'static str> {
                 let backup = file.with_extension("yml.aster-original");
                 if !backup.exists() { let _ = fs::copy(&file, backup); }
             }
-            fs::write(&file, text).map_err(|_| ERROR)?;
+            crate::store::write_whole(&file, text.as_bytes()).map_err(|_| ERROR)?;
             Ok(format!("{count} resolution patches available; missing ones enabled"))
         }
         None => Ok(format!("{count} resolution patches available; already set")),

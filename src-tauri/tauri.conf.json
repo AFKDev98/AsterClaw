@@ -82,6 +82,7 @@
                                      "resources/CHD-NOTICES.txt": "CHD-NOTICES.txt",
                                      "resources/News-LICENSE.txt":  "News-LICENSE.txt",
                                      "resources/PlayHub-LICENSE.txt":  "PlayHub-LICENSE.txt",
+                                     "in-game/NOTICE.md":  "Aster-Vision-NOTICE.md",
                                      "../src/assets/shortcuts/NOTICE.txt":  "Shortcuts-NOTICE.txt"
                                  },
                    "windows":  {

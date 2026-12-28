@@ -7,6 +7,7 @@ import { showPointerRipple } from "./pointerRipple";
 import { homeIntroPlaying } from "./homeIntro";
 import { focusedLevel, horizontalRepeater, type HorizontalMove } from "./rightStick";
 import { lean } from "./coverLife";
+import { holdResidual } from "./holdSpring";
 import { browserPadProfile, genericPad, nativePadProfile, type NativePadState, type PadProfile } from "./padProfiles";
 import { claimPad, initialPadOwnership, onlyRealPad, PAD_HANDOFF_MS, settlePadClaim, type PadClaim, type PadOwnership } from "./padOwnership";
 
@@ -256,6 +257,91 @@ export function onInputOwnerLost(cancel: () => void) {
   return onLayersChange(() => { if (leadEntry() !== owner) cancel(); });
 }
 
+// ---- Back held: the Home ------------------------------------------------
+
+/* Held for this long, Back returns to the Home from any page. Where that is possible a short press goes back when it
+   is let go: at the press, the page would already have changed under the ring that is closing. */
+export const HOME_HOLD_MS = 750;
+/** A press this long is no longer a tap: the ring appears, already as far as the press is. */
+const HOME_HOLD_SHOWN_MS = 300;
+export type HomeHold = { device: Device; started: number };
+let homeWay: (() => void) | undefined;
+let backPress: { device: Device; key?: string; started: number; pressed: number; priority: number } | undefined;
+/** Let go before the end: pressed again while the ring opens, it goes on from there. */
+let backSpring: { at: number; elapsed: number } | undefined;
+let homeHold: HomeHold | undefined;
+const homeListeners = new Set<() => void>();
+const tellHome = () => { for (const notify of homeListeners) notify(); };
+function subscribeHome(notify: () => void) {
+  homeListeners.add(notify);
+  return () => { homeListeners.delete(notify); };
+}
+function showHomeHold(next: HomeHold | undefined) {
+  if (homeHold === next) return;
+  homeHold = next;
+  tellHome();
+}
+/** The shell's way to the Home, while the page in front has one. */
+export function useBackHome(go: () => void, active: boolean) {
+  const ref = useRef(go);
+  ref.current = go;
+  useLayoutEffect(() => {
+    if (!active) return;
+    const way = () => ref.current();
+    homeWay = way;
+    tellHome();
+    return () => {
+      if (homeWay === way) homeWay = undefined;
+      tellHome();
+    };
+  }, [active]);
+}
+export const useBackHomeReady = () => useSyncExternalStore(subscribeHome, () => !!homeWay);
+export const useHomeHold = () => useSyncExternalStore(subscribeHome, () => homeHold);
+export const returnHome = () => homeWay?.();
+
+/** True: the press is held here, and the page gets it when it is let go. */
+function holdBack(by: Device, key?: string) {
+  // The same press, told by the pad and by the keys the pad sends.
+  if (backPress) return true;
+  if (!homeWay || inputWindow !== window || textEntryActive() || focusedEditableField() || leadEntry()?.repeatPad.current?.("b")) return false;
+  const now = performance.now();
+  const credit = backSpring ? backSpring.elapsed * holdResidual(now - backSpring.at) : 0;
+  backSpring = undefined;
+  backPress = { device: by, key, started: now - credit, pressed: now, priority: topPriority() };
+  if (credit) showHomeHold({ device: by, started: backPress.started });
+  markActivity();
+  return true;
+}
+function releaseBack(by: Device, key?: string) {
+  const press = backPress;
+  if (press?.device !== by || press.key !== key) return;
+  backPress = undefined;
+  const at = performance.now(), held = at - press.pressed >= HOME_HOLD_SHOWN_MS;
+  if (homeHold && held) backSpring = { at, elapsed: Math.min(HOME_HOLD_MS, at - press.started) };
+  // The ring may be there already, for a press that came while it was opening.
+  const tap = !homeHold || !held;
+  showHomeHold(undefined);
+  if (tap && topPriority() <= press.priority) {
+    // Not to a dialog that opened in the meantime.
+    dispatch("b", false, by === "pad" ? "browserPad" : "interface", by === "pad" ? "press" : undefined, key);
+  }
+}
+function cancelBack() {
+  backPress = backSpring = undefined;
+  showHomeHold(undefined);
+}
+function followBack(now: number) {
+  if (!backPress) return;
+  if (!homeWay || topPriority() > backPress.priority) return cancelBack();
+  if (now - backPress.started >= HOME_HOLD_MS) {
+    cancelBack();
+    returnHome();
+  } else if (!homeHold && now - backPress.pressed >= HOME_HOLD_SHOWN_MS) {
+    showHomeHold({ device: backPress.device, started: backPress.started });
+  }
+}
+
 // ---- Which device -------------------------------------------------------
 
 /** Keyboard and pointer use the same hints. The most recent pad input supplies the controller profile. */
@@ -427,6 +513,7 @@ export function setNativeNavigation(samples: readonly NativeNavigationSample[]) 
   // SDL devices and WebView2 devices have separate ID spaces. Only use one source of
   // navigation actions per frame to avoid replaying the same physical press.
   nativePanelTicket = samples[0]?.panel_ticket;
+  if (samples.length) wakeInput();
   nativeYouTubeBackHeld = samples.some(sample => sample.youtube_back_held);
   nativeNavigation = samples.map(({ id, buttons, axes, home_chord }) => ({
     index: -(id + 1),
@@ -880,6 +967,7 @@ export const mainInputReady = () => mainInputPolled;
 function poll(t: number) {
   try {
     const listening = pollFrame(t);
+    inputListening = listening;
     if (!mainInputPolled && listening && inputWindow === window) mainInputPolled = true;
   }
   catch (error) {
@@ -901,8 +989,22 @@ function logInput(message: string) {
   void import("./api").then(({ api }) => api.log("info", `[ui] input: ${message}`), () => {});
 }
 
+/** Whether the last pass read the pads. The first one that does not still runs at once: it lets go of what is held. */
+let inputListening = true;
+let inputRest: number | undefined;
 function scheduleInputFrame() {
+  if (inputRest !== undefined) { window.clearTimeout(inputRest); inputRest = undefined; }
+  // Behind a game Windows still calls the page visible, and asking for frames kept it awake at the refresh rate of the
+  // screen to read nothing. It looks twenty times a second until the pads are its own again; focus and a sample from
+  // the native side wake it at once.
+  if (inputWindow === window && !window.document.hidden && !inputListening && !resumeAfterYouTubeBack && !acceptsPadInput()) {
+    inputRest = window.setTimeout(() => { inputRest = undefined; poll(performance.now()); }, 50);
+    return;
+  }
   inputFrame = inputWindow.requestAnimationFrame(() => poll(performance.now()));
+}
+function wakeInput() {
+  if (inputRest !== undefined) scheduleInputFrame();
 }
 
 function pollFrame(t: number) {
@@ -993,6 +1095,10 @@ function pollFrame(t: number) {
     const h = held.get(action);
     if (!h) {
       setDevice("pad");
+      if (action === "b" && holdBack("pad")) {
+        held.set(action, { since: t, last: t });
+        continue;
+      }
       const entry = dispatch(action, false, "browserPad", "press", undefined, action === "view" ? viewPadId : undefined);
       const owner = entry?.repeatPad.current?.(action) ? entry : undefined;
       held.set(action, { since: t, last: t, owner });
@@ -1021,9 +1127,14 @@ function pollFrame(t: number) {
   for (const [action, h] of held) {
     if (now.has(action)) continue;
     held.delete(action);
+    if (action === "b" && backPress?.device === "pad") {
+      if (listening && !h.blocked) releaseBack("pad");
+      else cancelBack();
+    }
     if (h.owner && !h.blocked && listening && leadEntry() === h.owner &&
         h.owner.repeatPad.current?.(action)) dispatch(action, false, "browserPad", "release");
   }
+  followBack(performance.now());
   if (resumeAfterYouTubeBack && !nativeYouTubeBackHeld && !now.has("b") && !now.has("lb")) {
     // While the site closes, poll both sources even when SDL supplies normal navigation.
     const browserBackHeld = [...(window.navigator.getGamepads?.() ?? [])].some(pad => pad?.connected &&
@@ -1149,6 +1260,8 @@ function onKey(e: KeyboardEvent) {
     repeatingKeys.add(action);
     syncFastNavigation();
   }
+  // The mouse's Back button and a replayed Escape have no release to wait for.
+  if (action === "b" && !e.repeat && e.isTrusted && !pointerBack && holdBack("keys", e.key)) return;
   dispatch(action, e.repeat, "interface", undefined, pointerBack ? undefined : e.key);
 }
 
@@ -1292,12 +1405,15 @@ function bindInputWindow(window: Window, signal: AbortSignal) {
   for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "auxclick"] as const) {
     window.addEventListener(type, onMouseSide, { capture: true, signal });
   }
+  window.addEventListener("keyup", (event) => releaseBack("keys", event.key), { capture: true, signal });
   window.addEventListener("keyup", (event) => {
     const action = KEYS[event.key];
     if (action && repeatingKeys.delete(action)) syncFastNavigation();
   }, { signal });
+  window.addEventListener("focus", wakeInput, { signal });
   window.addEventListener("blur", () => {
     if (inputWindow === window && !acceptsPadInput()) { guideScope++; pausePad(); }
+    cancelBack();
     repeatingKeys.clear();
     repeatingPad.clear();
     syncFastNavigation();

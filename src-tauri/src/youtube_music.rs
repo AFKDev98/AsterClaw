@@ -141,7 +141,7 @@ const VERIFY_WINDOW: &str = "ytmusic-verify";
 #[cfg(windows)]
 const CONSENT_WINDOW: &str = "ytmusic-consent";
 #[cfg(windows)]
-const CATALOG_WINDOW: &str = "ytmusic-catalog";
+pub(crate) const CATALOG_WINDOW: &str = "ytmusic-catalog";
 
 
 #[cfg(windows)]

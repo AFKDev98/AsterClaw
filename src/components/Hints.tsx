@@ -1,8 +1,11 @@
 import { useSurfaceSuspended } from "../surface";
-import { useEffect, useId, useLayoutEffect, useRef, type CSSProperties, type MouseEvent } from "react";
+import { animate, AnimatePresence, motion, useMotionValue, usePresence, useReducedMotion } from "motion/react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, type CSSProperties, type MouseEvent, type RefObject } from "react";
 import { create } from "zustand";
 import { t, tIn } from "../i18n";
-import { dispatch, Layer, type Action, type Device, useInputDevice, usePadProfile } from "../input";
+import { ease } from "../motion";
+import { HOLD_RETURN_MS, holdTrace } from "../holdSpring";
+import { dispatch, HOME_HOLD_MS, Layer, returnHome, type Action, type Device, type HomeHold, useBackHomeReady, useHomeHold, useInputDevice, usePadProfile } from "../input";
 import { Glyph, WindowsKeyGlyph, type Button } from "./Glyph";
 import { useRuntimeMode } from "../runtimeMode";
 import "./controller-hints.css";
@@ -82,6 +85,47 @@ export function ConfirmGlyph({ delay, waiting, counting, device, size }: {
   </span>;
 }
 
+const HOLD_HOME = "Hold to return to Home";
+
+function HomeHoldRing({ hold }: { hold: HomeHold }) {
+  const from = useMemo(() => Math.min(1, (performance.now() - hold.started) / HOME_HOLD_MS), [hold.started]);
+  const trace = holdTrace(from, HOME_HOLD_MS);
+  return <motion.svg key={hold.started} className="hint-hold-ring" data-keyboard={hold.device === "keys" || undefined}
+    viewBox={hold.device === "keys" ? undefined : "0 0 40 40"} aria-hidden="true"
+    initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, transition: { duration: .12, delay: .2 } }} transition={{ duration: .12 }}>
+    {hold.device === "keys" ? <motion.rect {...trace} /> : <motion.circle cx="20" cy="20" r="18" transform="rotate(-90 20 20)" {...trace} />}
+  </motion.svg>;
+}
+
+/** Back is being held: the line keeps only this hint. Its button starts where Back's own is, slides to the end of the
+    line to make room for the words, and goes back there with the spring of the ring. */
+function HomeHoldHint({ hold, line }: { hold: HomeHold; line: RefObject<HTMLDivElement | null> }) {
+  const [present, remove] = usePresence();
+  const reduced = useReducedMotion();
+  const root = useRef<HTMLDivElement>(null);
+  const away = useRef(0);
+  const x = useMotionValue(0);
+  useLayoutEffect(() => {
+    const back = line.current?.querySelector('[data-hint-action="b"] .glyph');
+    const own = root.current?.querySelector<HTMLElement>(".glyph");
+    if (reduced || !back || !own?.offsetWidth) return;
+    // The line may be scaled to fit: the distance is measured on the screen, the slide is in the line's own size.
+    const at = own.getBoundingClientRect();
+    away.current = (back.getBoundingClientRect().left - at.left) * own.offsetWidth / at.width;
+    x.set(away.current);
+  }, [line, reduced, x]);
+  useLayoutEffect(() => {
+    const slide = animate(x, present ? 0 : away.current, { duration: .2, ease });
+    if (present) return () => slide.stop();
+    const timer = window.setTimeout(remove, HOLD_RETURN_MS);
+    return () => { slide.stop(); window.clearTimeout(timer); };
+  }, [present, remove, x]);
+  return <motion.div className="hint hint-home-hold" ref={root} role="status" style={{ x }} data-leaving={!present || undefined}>
+    <span className="hint-hold-key"><Glyph b="b" device={hold.device} /><AnimatePresence>{present && <HomeHoldRing key="ring" hold={hold} />}</AnimatePresence></span>
+    <span className="hint-hold-words">{t(HOLD_HOME)}</span>
+  </motion.div>;
+}
+
 function rank([button]: Hint) {
   return Array.isArray(button) ? Math.min(...button.map((key) => order.get(key)!)) : order.get(button)!;
 }
@@ -95,6 +139,9 @@ function HintLine({ items, previewLanguage, device: previewDevice, standalone, o
   const padProfile = usePadProfile();
   const device = previewDevice ?? currentDevice;
   const gaming = useRuntimeMode((state) => state.mode?.active === true);
+  const homeReady = useBackHomeReady() && !tutorial && !previewLanguage && !previewDevice;
+  const pressed = useHomeHold();
+  const hold = homeReady ? pressed : undefined;
   const contents = JSON.stringify(items);
   const line = useRef<HTMLDivElement>(null);
   const start = useRef<HTMLDivElement>(null);
@@ -169,7 +216,7 @@ function HintLine({ items, previewLanguage, device: previewDevice, standalone, o
       return <button type="button" className={"hint is-pressable" + (controlCenter ? " control-center-hint" : "")}
         aria-keyshortcuts={centerKey ? (gaming ? "Meta" : "Tab") : undefined}
         key={key} {...markers} {...(tutorial && (button !== "a" || tutorial.waiting) ? passive : {})}
-        data-hint-action={button} onMouseDown={keepSelection} onClick={(event) => activate(button as Action, event)}
+        data-hint-action={button} onMouseDown={keepSelection} onClick={(event) => label === HOLD_HOME ? returnHome() : activate(button as Action, event)}
         onPointerDown={countdown ? () => { confirmPressReady.current = !tutorial?.waiting; } : undefined}>
         {countdown ? <ConfirmGlyph delay={countdown} waiting={tutorial?.waiting} counting={tutorial?.counting} device={device} /> : glyph}{text}
       </button>;
@@ -198,11 +245,13 @@ function HintLine({ items, previewLanguage, device: previewDevice, standalone, o
   };
 
   return (
-    <div className="hintbar" ref={line} data-viewer={viewer} inert={viewer === "idle" || undefined} data-fit={standalone || undefined} data-has-start={hasStart || undefined} lang={previewLanguage}>
+    <div className="hintbar" ref={line} data-viewer={viewer} inert={viewer === "idle" || undefined} data-fit={standalone || undefined} data-has-start={hasStart || undefined} data-home-hold={hold ? "" : undefined} lang={previewLanguage}>
       {hasStart && <div className="hint-group" ref={start} data-hint-group="start">
         {system.map(render)}
       </div>}
-      {hasEnd && <div className="hint-group" ref={end} data-hint-group="end">{actions.map(render)}</div>}
+      {hasEnd && <div className="hint-group" ref={end} data-hint-group="end">{actions.map(render)}
+        <AnimatePresence>{hold && <HomeHoldHint key="home" hold={hold} line={line} />}</AnimatePresence>
+      </div>}
     </div>
   );
 }
@@ -236,6 +285,8 @@ export function HintBar({ shellShortcuts = false, navigationShortcut = false, co
   // The shell owns this shortcut, so never inherit a view's legacy copy.
   const items = (top?.items ?? []).filter(([button, label]) => (button !== "home" || label !== "Control Center") && (!tutorial || button !== "a"));
   const view = useViewForHints();
+  const homeReady = useBackHomeReady();
+  const holding = !!useHomeHold();
   if (!inSetup && shellShortcuts && (top?.priority ?? 0) < Layer.page) {
     // News and Discord have no search: no Y there.
     if (view !== "news" && view !== "discord" && !items.some(([button]) => button === "y")) items.push(["y", "Search"]);
@@ -244,6 +295,7 @@ export function HintBar({ shellShortcuts = false, navigationShortcut = false, co
     items.push(["view", "Navigation menu"]);
   }
   if (!inSetup && controlCenterShortcut) items.push(controlCenterHint);
+  if (homeReady && !inSetup && !singleLine && !tutorial && !top?.previewLanguage && !items.some(([button]) => button === "b")) items.push(["b", HOLD_HOME]);
   if (tutorial && !tutorial.confirmInCallout) items.push(["a", "Continue"]);
   const visibleKey = JSON.stringify(items);
   const reserveKey = JSON.stringify(reserve);
@@ -263,7 +315,7 @@ export function HintBar({ shellShortcuts = false, navigationShortcut = false, co
     return () => observer.disconnect();
   }, [singleLine, visibleKey, reserveKey, top?.previewLanguage]);
   const shown = items.length > 0 && <HintLine key={singleLine || controlCenterShortcut ? undefined : visibleKey} items={items}
-    previewLanguage={top?.previewLanguage} standalone={!singleLine} tutorial={tutorial} viewer={singleLine || tutorial ? undefined : top?.viewer} />;
+    previewLanguage={top?.previewLanguage} standalone={!singleLine} tutorial={tutorial} viewer={singleLine || tutorial || holding ? undefined : top?.viewer} />;
   if (!singleLine) return shown || null;
   return <div className="cc-hint-slot" ref={slot}>
     {reserve && <div className="cc-hint-reserve" aria-hidden="true" inert>

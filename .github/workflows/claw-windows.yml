@@ -68,7 +68,30 @@ jobs:
       - name: Select stable Rust MSVC
         run: rustup default stable-x86_64-pc-windows-msvc
       - name: Test Rust handheld modules
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib handheld
+        run: |
+          # Cargo does not embed the Common Controls v6 manifest into --lib unit test binaries,
+          # so Windows fails at startup with STATUS_ENTRYPOINT_NOT_FOUND (0xc0000139).
+          $lines = cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --no-run --message-format=json-render-diagnostics
+          if ($LASTEXITCODE -ne 0) { throw "Rust test compilation failed ($LASTEXITCODE)." }
+          $exes = @($lines |
+            Where-Object { $_ -like '{*' } |
+            ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.profile.test -and $_.executable } |
+            Select-Object -ExpandProperty executable)
+          if ($exes.Count -ne 1) { throw "Expected one Rust test executable, found $($exes.Count)." }
+          $exe = $exes[0]
+          $mt = Get-ChildItem -LiteralPath 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse -Filter 'mt.exe' -ErrorAction Stop |
+            Where-Object { $_.FullName -match '\\x64\\mt\.exe$' } |
+            Sort-Object FullName -Descending |
+            Select-Object -ExpandProperty FullName -First 1
+          if (!$mt) { throw 'Windows SDK mt.exe not found.' }
+          $manifest = Join-Path $env:RUNNER_TEMP 'aster-test.manifest'
+          "<?xml version=`"1.0`" encoding=`"UTF-8`" standalone=`"yes`"?>`n" + (Get-Content -LiteralPath 'src-tauri/aster.exe.manifest' -Raw) |
+            Set-Content -LiteralPath $manifest -Encoding utf8
+          & $mt -nologo -manifest $manifest "-outputresource:$exe;#1"
+          if ($LASTEXITCODE -ne 0) { throw "mt.exe failed ($LASTEXITCODE)." }
+          & $exe handheld
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build Tauri MSI
         run: npm run tauri build -- --bundles msi
       - name: Package and verify Aster Setup
@@ -76,6 +99,26 @@ jobs:
           $msi = @(Get-ChildItem -LiteralPath 'src-tauri/target/release/bundle/msi' -Filter '*.msi' -File)
           if ($msi.Count -ne 1) { throw 'Expected one Windows MSI.' }
           if (!(Test-Path -LiteralPath 'src-tauri/target/release/Claw/AsterClaw.exe')) { throw 'Claw bridge missing.' }
+          if (!(Test-Path -LiteralPath 'src-tauri/target/release/Claw/ClawConfigurator-LICENSE.txt')) { throw 'Claw license missing.' }
+          $installerCom = New-Object -ComObject WindowsInstaller.Installer
+          $db = $installerCom.OpenDatabase($msi[0].FullName, 0)
+          $view = $db.OpenView('SELECT FileName FROM File')
+          $msiFiles = [System.Collections.Generic.List[string]]::new()
+          try {
+            $null = $view.Execute()
+            while ($row = $view.Fetch()) {
+              try { $msiFiles.Add($row.StringData(1)) }
+              finally { $null = [Runtime.InteropServices.Marshal]::FinalReleaseComObject($row) }
+            }
+          } finally {
+            $null = $view.Close()
+            $null = [Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
+            $null = [Runtime.InteropServices.Marshal]::FinalReleaseComObject($db)
+            $null = [Runtime.InteropServices.Marshal]::FinalReleaseComObject($installerCom)
+          }
+          [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+          if (!($msiFiles -match '(^|\|)AsterClaw\.exe$')) { throw 'MSI does not contain AsterClaw.exe.' }
+          if (!($msiFiles -match '(^|\|)ClawConfigurator-LICENSE\.txt$')) { throw 'MSI does not contain ClawConfigurator-LICENSE.txt.' }
           $out = New-Item -ItemType Directory -Path 'claw-artifact'
           $installer = Join-Path $out.FullName 'Aster-Claw-Setup.exe'
           ./src-tauri/setup/Build.ps1 -Msi $msi[0].FullName -Output $installer

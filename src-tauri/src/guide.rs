@@ -3655,10 +3655,21 @@ mod native {
     }
 
     fn show(app: &AppHandle, dashboard: bool, from_windows_key: bool) {
-        show_for(app, dashboard, from_windows_key, None);
+        show_for(app, dashboard, from_windows_key, None, false);
     }
 
-    fn show_for(app: &AppHandle, dashboard: bool, from_windows_key: bool, returning: Option<Presentation>) {
+    // A dedicated Quick Settings request always targets Aster, even when
+    // the user prefers Xbox Game Bar for the controller's ordinary Home key.
+    pub(crate) fn claw_panel(app: &AppHandle) {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if crate::app_controller::input_desktop_matches() {
+                show_for(&handle, false, false, None, true);
+            }
+        });
+    }
+
+    fn show_for(app: &AppHandle, dashboard: bool, from_windows_key: bool, returning: Option<Presentation>, claw: bool) {
         if !super::input_available() { return; }
         // A game that is starting has lost the front to Aster for a moment: the panel opens over the game, not over that.
         if crate::in_game_turn::busy() {
@@ -3669,7 +3680,7 @@ mod native {
                 while crate::in_game_turn::busy() { tokio::time::sleep(Duration::from_millis(50)).await; }
                 WAITING.store(false, Ordering::Release);
                 let handle = app.clone();
-                let _ = app.run_on_main_thread(move || show_for(&handle, dashboard, from_windows_key, returning));
+                let _ = app.run_on_main_thread(move || show_for(&handle, dashboard, from_windows_key, returning, claw));
             });
             return;
         }
@@ -3722,7 +3733,7 @@ mod native {
         }
         let foreground = unsafe { GetForegroundWindow() };
         if !dashboard && crate::notice_overlay::request_options(app, foreground) { return; }
-        if !dashboard && crate::launcher::xbox_game_bar(app, foreground) {
+        if !claw && !dashboard && crate::launcher::xbox_game_bar(app, foreground) {
             if crate::app_controller::open_game_bar(foreground) { return; }
         }
         let login = login_surface(foreground);
@@ -5067,7 +5078,7 @@ mod native {
             if unsafe { GetForegroundWindow() } == frame && window_pid(frame) == r.previous_pid
                 && r.previous_creation.is_some() && crate::launch_curtain::live_process_creation(r.previous_pid) == r.previous_creation
                 && same_hosted_game(r, frame) && current_request().is_none() {
-                show_for(app, false, false, Some(r));
+                show_for(app, false, false, Some(r), false);
                 if current_request().is_some() { return true; }
             }
         }
@@ -5600,7 +5611,7 @@ pub(crate) fn input_without_pad() -> Option<u32> { native::last_user_input() }
 pub(crate) fn near_pad(tick: u32) -> bool { native::near_pad(tick) }
 
 #[cfg(windows)]
-pub(crate) use native::{desktop_return_preview, diagnostic_panel_game, launch_panel_ticket, picking_window, retain_launch_panel, main_panel_topmost, covers_screen, begin_dashboard_release, cancel_dashboard_release, hosted_preview, hosted_dashboard_ticket, hosted_dashboard_selected, hosted_window_game, detached_panel_in_front, open_panel, presented, presented_window, start_windows_key, stop_windows_key, resume_dashboard_projection};
+pub(crate) use native::{claw_panel, desktop_return_preview, diagnostic_panel_game, launch_panel_ticket, picking_window, retain_launch_panel, main_panel_topmost, covers_screen, begin_dashboard_release, cancel_dashboard_release, hosted_preview, hosted_dashboard_ticket, hosted_dashboard_selected, hosted_window_game, detached_panel_in_front, open_panel, presented, presented_window, start_windows_key, stop_windows_key, resume_dashboard_projection};
 
 #[tauri::command]
 pub fn guide_native_ready(window_ms: Option<[u64; 2]>) -> bool {

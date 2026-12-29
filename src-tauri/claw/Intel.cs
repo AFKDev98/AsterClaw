@@ -67,7 +67,7 @@ internal static class Intel
     internal sealed class Result {
         public string driver, error;
         public int mask, value;
-        public bool perApp, live;
+        public bool perApp, live, compatibility;
     }
 
     static void Check(int code, string call)
@@ -121,6 +121,28 @@ internal static class Intel
         return value >= 0 && value <= 3 && (mask & (1 << value)) != 0;
     }
 
+    // Feature 17 on the CG3EM can have an empty SupportedTypes even when
+    // GET succeeds. Intel's 3D sample sets the enum directly and checks GET.
+    // These are candidate overrides, not a claim that the game supports MFG.
+    internal static void Override(Result result, ulong reported, int? expected, int? change, Func<int?, int> access)
+    {
+        int initial = access(null);
+        result.value = initial;
+        if (initial < 0 || initial > 3) throw new InvalidDataException("mask");
+        result.compatibility = reported == 0;
+        int choices = result.compatibility ? 15 : (int)(reported & 15);
+        if (!Allowed(choices, 0) || !Allowed(choices, initial) || choices == 1)
+            throw new InvalidDataException("mask");
+        result.mask = choices;
+        if (!change.HasValue) return;
+        if (expected != initial || !Allowed(choices, change.Value))
+            throw new InvalidDataException("stale");
+        if (change.Value == initial) return;
+        access(change);
+        result.value = access(null);
+        if (result.value != change.Value) throw new InvalidDataException("readback");
+    }
+
     internal static Result Run(string name, int? expected, int? change)
     {
         return Probe(name, expected, change, ctlInit);
@@ -159,17 +181,7 @@ internal static class Intel
                 result.perApp = d.perApp == 1;
                 result.live = (d.misc & 16) != 0;
                 if (name != "" && !result.perApp) throw new InvalidDataException("scope");
-                result.value = Access(device, name, null);
-                int mask = (int)(d.mask & 15);
-                if (!Allowed(mask, 0) || !Allowed(mask, result.value) || mask == 1)
-                    throw new InvalidDataException("mask");
-                result.mask = mask;
-                if (change.HasValue && change != result.value) {
-                    if (expected != result.value || !Allowed(mask, change.Value)) throw new InvalidDataException("stale");
-                    Access(device, name, change);
-                    result.value = Access(device, name, null);
-                    if (result.value != change) throw new InvalidDataException("readback");
-                }
+                Override(result, d.mask, expected, change, next => Access(device, name, next));
             } finally { ctlClose(api); }
         } catch (Exception e) {
             result.error = e is InvalidDataException ? e.Message : e.GetType().Name;

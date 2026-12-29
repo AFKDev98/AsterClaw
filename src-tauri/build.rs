@@ -9,7 +9,7 @@ fn claw() {
     let status = std::process::Command::new(compiler)
         .args(["/nologo", "/platform:x64", "/optimize+", "/r:System.Management.dll",
             "/r:System.Web.Extensions.dll", r"/out:resources\Claw\AsterClaw.exe",
-            r"claw\Bridge.cs", r"claw\Firmware.cs", r"claw\Intel.cs"])
+            r"claw\Bridge.cs", r"claw\Buttons.cs", r"claw\Firmware.cs", r"claw\Intel.cs"])
         .status().expect("Windows .NET Framework compiler");
     assert!(status.success(), "AsterClaw failed to compile");
 }

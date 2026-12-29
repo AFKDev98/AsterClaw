@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
 import { isTauri } from "./api";
+import { patchAster } from "./aster";
 import type { Control } from "./components/QuickSettingsControls";
 import { t } from "./i18n";
 import { toast, useStore } from "./store";
@@ -9,10 +10,10 @@ import type { Game } from "./types";
 
 type Group = "power" | "fans" | "intel";
 type Reading = {
-  model: string; error?: string; writable?: boolean; power?: number[]; fans?: number[]; autoFans?: number[];
+  model: string; error?: string; buttonsReady?: boolean; writable?: boolean; power?: number[]; fans?: number[]; autoFans?: number[];
   undo?: Record<string, boolean>; saved?: Record<string, boolean>; game?: string;
 };
-type Intel = Reading & { driver?: string; value?: number; mask?: number; perApp?: boolean; live?: boolean };
+type Intel = Reading & { compatibility?: boolean; driver?: string; value?: number; mask?: number; perApp?: boolean; live?: boolean };
 type Request = { group: Group; expected?: number[]; target?: number[]; game?: string; executable?: string; restore?: boolean };
 const send = <T>(request: Request) => invoke<T>("claw_control", { request: { restore: false, ...request } });
 const prefix = "handheld:claw:";
@@ -80,6 +81,8 @@ function applications(games: Game[]) {
 
 function problem(code?: string) {
   switch (code) {
+    case "intelRejected": return t("The Intel driver kept the previous XeSS FG setting");
+    case "intelUnconfirmed": return t("Check XeSS FG in Intel Graphics Software");
     case "model": return t("Unverified Claw model");
     case "busy": return t("Close other Claw utilities");
     case "rights": return t("Read only");
@@ -97,6 +100,7 @@ let absent = false;
 // Edits stay local until Apply. Only the exact values read before editing can be replaced.
 export function useClawControls(active: boolean): Control[] {
   const games = useStore((state) => state.games);
+  const binding = useStore((state) => state.settings?.aster?.clawButton ?? "quick");
   const [ec, setEc] = useState<Reading>();
   const [gpu, setGpu] = useState<Intel>();
   const [executable, setExecutable] = useState("");
@@ -177,6 +181,14 @@ export function useClawControls(active: boolean): Control[] {
 
   if (ec.error) action("status", "MSI Claw", problem(ec.error));
   if (ec.model !== "Cg3em") return controls;
+  choice("button", t("Control Center button"), binding,
+    [["quick", "Quick Settings"], ["center", "MSI Center M"], ["off", t("Off")]], (value) => {
+      if (value !== "quick" && value !== "center" && value !== "off") return;
+      void patchAster({ clawButton: value }).catch(() => toast(t("Unavailable"), "warn")).finally(reload);
+    });
+  if (binding !== "off" && ec.buttonsReady === false)
+    action("button-status", "MSI_Event", t("Button unavailable. Use the controller shortcut."));
+
   const modes: [string, string][] = [["1", "AI Engine · " + t("Automatic")], ["2", "Endurance"], ["6", t("Manual")]];
   if (power?.length === 3 && ec.power) {
     const [mode, pl1, pl2] = power;
@@ -206,7 +218,7 @@ export function useClawControls(active: boolean): Control[] {
   } else action("fans", fanLabel, t("Unavailable"));
 
   if (gpu) {
-    const label = "XeSS FG";
+    const label = gpu.compatibility ? t("XeSS FG (compatibility)") : "XeSS FG";
     const option = (v: number) => v === 0 ? t("Automatic") : (v + 1) + "×";
     if (gpu.perApp || executable) {
       const options: [string, string][] = applications(games).map((file) => [file, file]);
@@ -216,7 +228,9 @@ export function useClawControls(active: boolean): Control[] {
     const value = gpu.value;
     if (value != null && options.length > 1 && options.includes(value)) {
       choice("intel", label, String(value), options.map((v) => [String(v), option(v)]),
-        (v) => apply({ group: "intel", expected: [value], target: [Number(v)], executable }));
+        (v) => {
+          if (v !== String(value)) apply({ group: "intel", expected: [value], target: [Number(v)], executable });
+        });
       if (gpu.undo?.intel) action("intel-undo", t("Restore") + " · " + label, executable || t("Global"),
         () => apply({ group: "intel", expected: [value], restore: true, executable }));
     } else {

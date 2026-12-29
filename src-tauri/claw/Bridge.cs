@@ -1,4 +1,5 @@
-// One transaction per invocation. The desktop process owns the pipe, the
+// One transaction per invocation except for the read-only button listener.
+// The desktop process owns the pipe, the
 // existing Aster task only connects to it. No persistent service or request file.
 using System;
 using System.Diagnostics;
@@ -14,7 +15,7 @@ using System.Web.Script.Serialization;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
-internal static class Bridge
+internal static partial class Bridge
 {
     internal sealed class Request {
         public string kind { get; set; }
@@ -77,6 +78,8 @@ internal static class Bridge
         try {
             if (!Here()) throw new InvalidDataException("model");
             var r = Json.Deserialize<Request>(line);
+            if (r.kind == "buttons" && elevatedPeer && Admin() && r.expected == null && r.target == null && r.app == null)
+                return StartButtonRelay();
             if (r.kind == "intel" && !elevatedPeer) {
                 int? expected = r.expected == null ? (int?)null : r.expected.Single();
                 int? target = r.target == null ? (int?)null : r.target.Single();
@@ -164,13 +167,27 @@ internal static class Bridge
         }
     }
 
-    internal static string Ask(string request)
+    static NamedPipeServerStream LocalServer(string name)
     {
         var acl = new PipeSecurity();
         acl.SetAccessRuleProtection(true, false);
         acl.AddAccessRule(new PipeAccessRule(WindowsIdentity.GetCurrent().User, PipeAccessRights.FullControl, AccessControlType.Allow));
-        using (var pipe = new NamedPipeServerStream(Pipe, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-            PipeOptions.Asynchronous, 4096, 4096, acl)) {
+        // An event subscription and a profile read can start together on wake.
+        // Only retry reserving the endpoint, never a request sent to the device.
+        for (int attempt = 0; ; ++attempt) {
+            try {
+                return new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+                    PipeOptions.Asynchronous, 4096, 4096, acl);
+            } catch (IOException) {
+                if (name != Pipe || attempt >= 60) throw;
+                Thread.Sleep(50);
+            }
+        }
+    }
+
+    internal static string Ask(string request)
+    {
+        using (var pipe = LocalServer(Pipe)) {
             var pending = pipe.BeginWaitForConnection(null, null);
             Console.WriteLine("ready");
             Console.Out.Flush();
@@ -184,6 +201,8 @@ internal static class Bridge
 
     public static int Main(string[] args)
     {
+        if (args.Length == 1 && (args[0] == "buttons" || args[0] == "buttons-relay"))
+            return RunButtons(args[0] == "buttons-relay");
         // Bound both a stalled pipe and an unresponsive WMI provider.
         using (var timeout = new Timer(_ => Environment.Exit(2), null, 15000, Timeout.Infinite)) {
             try {

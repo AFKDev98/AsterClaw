@@ -369,6 +369,7 @@ export interface AsterSettings {
   /** Offer controller help in elevated game installers. Windows still handles elevation. */
   setupPad?: boolean;
   homeShortcut?: number;
+  clawButton?: "quick" | "center" | "off";
   gamingCursorAutoHide?: boolean;
   gamingCursorDelay?: number;
   gamingStartupProcesses?: string[];

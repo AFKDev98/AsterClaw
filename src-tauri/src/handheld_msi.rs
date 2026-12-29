@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::AppHandle;
 
+#[cfg(any(windows, test))]
+#[path = "claw_button.rs"]
+mod button;
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub(crate) enum Model { Cg3em, A2vm, A1m, Unknown }
 
@@ -73,7 +77,7 @@ mod win {
         os::windows::process::CommandExt,
         path::PathBuf,
         process::{Command, Stdio},
-        sync::{atomic::{AtomicBool, Ordering}, Mutex, OnceLock},
+        sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Mutex, OnceLock},
         time::Duration,
     };
     use tauri::{Emitter, Manager};
@@ -96,8 +100,91 @@ mod win {
         Some(cmd)
     }
 
+    // Keep ownership of the child's stdin. Closing it also drops any read-only
+    // elevated relay. Never hold the EC lock while waiting for an event.
+    static BUTTON_CHILD: Mutex<Option<std::process::Child>> = Mutex::new(None);
+    static LISTENING: AtomicBool = AtomicBool::new(false);
+    static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+    fn binding(app: &AppHandle) -> &'static str {
+        let state = app.state::<AppState>();
+        let Ok(user) = state.user.lock() else { return "off" };
+        match user.settings.aster.as_ref().and_then(|v| v.get("clawButton")).and_then(Value::as_str) {
+            None | Some("quick") => "quick",
+            Some("center") => "center",
+            _ => "off",
+        }
+    }
+
+    fn stop_buttons() {
+        let mut child = BUTTON_CHILD.lock().unwrap_or_else(|e| e.into_inner());
+        GENERATION.fetch_add(1, Ordering::AcqRel);
+        LISTENING.store(false, Ordering::Release);
+        if let Some(mut old) = child.take() {
+            drop(old.stdin.take());
+            let _ = old.kill();
+            let _ = std::thread::Builder::new().name("claw-stop".into()).spawn(move || { let _ = old.wait(); });
+        }
+    }
+
+    fn ensure_buttons(app: &AppHandle) {
+        if binding(app) == "off" { return stop_buttons(); }
+        let mut slot = BUTTON_CHILD.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() || ASLEEP.load(Ordering::Acquire) || CLOSED.load(Ordering::Acquire) { return; }
+        let Some(mut command) = helper() else { return };
+        let Ok(mut child) = command.arg("buttons").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn() else { return };
+        let Some(output) = child.stdout.take() else { let _ = child.kill(); let _ = child.wait(); return };
+        let generation = GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+        *slot = Some(child);
+        drop(slot);
+        let app = app.clone();
+        let reader = std::thread::Builder::new().name("claw-buttons".into()).spawn(move || {
+            let current = || GENERATION.load(Ordering::Acquire) == generation
+                && !CLOSED.load(Ordering::Acquire) && !ASLEEP.load(Ordering::Acquire);
+            let mut last = button::Press::default();
+            let mut requested = false;
+            for line in BufReader::new(output).lines().map_while(Result::ok) {
+                if !current() { return; }
+                match line.as_str() {
+                    "ready" if !requested => {
+                        requested = true;
+                        // WMI denied the ordinary subscription. Only use the existing trusted task.
+                        if !matches!(gog_move::availability(), gog_move::Availability::Ready) { break; }
+                        gog_move::run_task();
+                    }
+                    "listening" => {
+                        LISTENING.store(true, Ordering::Release);
+                        crate::log::info("Claw: MSI_Event listening");
+                        refresh();
+                    }
+                    "quick" | "center" => {
+                        crate::log::info(&format!("Claw: MSI_Event {line}"));
+                        if button::selected(Some(binding(&app)), &line) && last.accept(std::time::Instant::now()) {
+                            crate::guide::claw_panel(&app);
+                        }
+                    }
+                    _ => break,
+                }
+            }
+            // Keep the failed slot until sleep/resume or an explicit off/on.
+            // A missing WMI class must not cause a process spawn loop.
+            let mut slot = BUTTON_CHILD.lock().unwrap_or_else(|e| e.into_inner());
+            if !current() { return; }
+            if let Some(child) = slot.as_mut() {
+                drop(child.stdin.take());
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            LISTENING.store(false, Ordering::Release);
+            drop(slot);
+            crate::log::warn("Claw: MSI_Event unavailable; use the controller shortcut");
+            refresh();
+        });
+        if reader.is_err() { stop_buttons(); }
+    }
+
     // Called only by the existing trusted setup task, including while it holds a game.
-    // The bridge authenticates the pipe peer and rejects every operation except bounded EC requests.
+    // The bridge authenticates the pipe peer and permits only bounded EC requests and the fixed event relay.
     pub(crate) fn serve() -> bool {
         if board() != Some(Board::Msi(Model::Cg3em)) { return false; }
         let mut session = 0;
@@ -200,6 +287,7 @@ mod win {
 
     fn annotate(state: &mut Value, book: &Book, game: Option<&str>, exe: &str) {
         state["model"] = json!(Model::Cg3em);
+        state["buttonsReady"] = json!(LISTENING.load(Ordering::Acquire));
         state["game"] = json!(game);
         for group in [Group::Power, Group::Fans, Group::Intel] {
             let k = key(group, exe);
@@ -221,6 +309,7 @@ mod win {
         let _lock = LOCK.lock().map_err(|_| "busy")?;
         if CLOSED.load(Ordering::Acquire) { return Err("busy"); }
         let group = r.group;
+        if group == Group::Power { ensure_buttons(app); }
         let exe = r.executable.as_deref().unwrap_or("");
         if exe.len() > 127 || (!exe.is_empty() && group != Group::Intel) { return Err("invalid"); }
         let mut book = Book::load(app)?;
@@ -250,10 +339,6 @@ mod win {
             if group != Group::Intel && state["writable"] != true { return Err("rights"); }
             let now = reading(&state, group).ok_or("invalid")?;
             if r.expected.as_ref() != Some(&now) { return Err("stale"); }
-            if group == Group::Intel && r.target.as_ref().is_some_and(|t|
-                !valid(group, t) || state["mask"].as_u64().unwrap_or(0) & (1u64 << t[0]) == 0) {
-                return Err("invalid");
-            }
             let session = r.game.is_some();
             if !session && book.sessions.contains_key(&k) { return Err("profile"); }
             let previous = book.clone();
@@ -263,10 +348,25 @@ mod win {
             let original = old.map(|a| a.before.clone()).unwrap_or_else(|| now.clone());
             let target = if r.restore { old.ok_or("stale")?.before.clone() } else { r.target.ok_or("invalid")? };
             if !valid(group, &target) { return Err("invalid"); }
+            if group == Group::Intel && state["mask"].as_u64().unwrap_or(0) & (1u64 << target[0]) == 0 {
+                return Err("invalid");
+            }
             records.insert(k.clone(), Applied { before: original, written: target.clone(), game: r.game.clone() });
             book.save(app)?;
             if now != target {
-                state = transact(group, exe, Some((&now, &target)))?;
+                let write = transact(group, exe, Some((&now, &target)));
+                // A failed SET can also mean the driver kept the old value.
+                // Re-read that exact scope once without issuing a second SET.
+                // Keep the earlier undo record if the setting did not move.
+                if group == Group::Intel && write.as_ref().ok().and_then(|s| reading(s, group)).as_ref() != Some(&target) {
+                    let checked = transact(group, exe, None).ok().and_then(|s| reading(&s, group));
+                    if checked.as_ref() == Some(&now) {
+                        previous.save(app)?;
+                        return Err("intelRejected");
+                    }
+                    return Err("intelUnconfirmed");
+                }
+                state = write?;
                 let actual = reading(&state, group);
                 if actual.as_ref() != Some(&target) {
                     if actual.as_ref() == Some(&now) { previous.save(app)?; }
@@ -348,6 +448,8 @@ mod win {
     pub(crate) fn start(app: &AppHandle) {
         if crate::isolated_data_dir().is_some() { return; }
         let _ = APP.set(app.clone());
+        let owner = app.clone();
+        std::thread::spawn(move || ensure_buttons(&owner));
         game_changed(app);
     }
 
@@ -355,13 +457,14 @@ mod win {
         if let Some(app) = APP.get() { let _ = app.emit("aster:claw", ()); }
     }
 
-    pub(crate) fn sleep() { ASLEEP.store(true, Ordering::Release); }
+    pub(crate) fn sleep() { ASLEEP.store(true, Ordering::Release); stop_buttons(); }
 
     pub(crate) fn wake() {
         ASLEEP.store(false, Ordering::Release);
         if let Some(app) = APP.get() {
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_secs(3));
+                ensure_buttons(app);
                 game_changed(app);
                 refresh();
             });
@@ -370,6 +473,7 @@ mod win {
 
     pub(crate) fn stop() {
         CLOSED.store(true, Ordering::Release);
+        stop_buttons();
         if let Some(app) = APP.get() {
             let (done, wait) = std::sync::mpsc::channel();
             std::thread::spawn(move || { let _ = done.send(sync(app, true)); });

@@ -45,7 +45,7 @@ test("one curve at a time, no descending duties or low hot points", () => {
   }
 });
 
-test("only advertised IGCL overrides with application default", () => {
+test("only the effective IGCL choices with application default", () => {
   assert.deepEqual([...multipliers(0)], []);
   assert.deepEqual([...multipliers(14)], []);
   assert.deepEqual([...multipliers(5)], [0, 2]);
@@ -56,4 +56,51 @@ test("the Claw controls are registered and do not start Lossless Scaling", () =>
   assert.ok(read("../src-tauri/src/lib.rs").includes("handheld_msi::claw_control,"));
   assert.ok(read("./components/QuickSettingsControls.tsx").includes("...claw,"));
   assert.ok(source.includes('"claw_control"') && !source.includes("lossless_scaling_scale"));
+});
+
+// Exercise the actual choice handlers with a snapshot from the bridge. No
+// hardware, Aster instance, driver or real settings file is touched.
+function controlsFor(ec, gpu, executable = "", clawButton) {
+  const calls = [], settings = [];
+  const snapshot = [ec, gpu, executable];
+  const hook = runInNewContext(stripTypeScriptTypes(source.slice(source.indexOf("type Group")).replaceAll("export ", "")) +
+    "\nuseClawControls", {
+      useStore: get => get({ games: [], settings: { aster: { clawButton } } }),
+      useEffect() {}, useRef: current => ({ current }),
+      useState: initial => [snapshot.length ? snapshot.shift() : initial, () => {}],
+      t: text => text, toast() {},
+      patchAster: async patch => { settings.push(patch.clawButton); },
+      invoke: async (_, { request }) => { calls.push(request); return {}; },
+    });
+  const items = hook(true);
+  return { item: id => items.find(c => c.id === "handheld:claw:" + id), calls, settings };
+}
+
+test("Quick Settings is selectable without EC access and never triggers a write", () => {
+  const { item, calls, settings } = controlsFor({ model: "Cg3em", buttonsReady: false, error: "rights" });
+  assert.equal(item("button").value, "quick");
+  assert.ok(item("button-status"));
+  for (const id of ["center", "bad", "off"]) item("button").select(id);
+  assert.deepEqual(settings, ["center", "off"]);
+  assert.deepEqual(calls, []);
+  assert.equal(controlsFor({ model: "A2vm" }).item("button"), undefined);
+  assert.equal(controlsFor({ model: "Cg3em", buttonsReady: false }, undefined, "", "off").item("button-status"), undefined);
+});
+
+test("XeSS compatibility requires explicit choice and preserves the exact scope", () => {
+  const ec = { model: "Cg3em" };
+  const gpu = { compatibility: true, mask: 15, value: 1, perApp: true, live: true };
+  for (const exe of ["", "Sample.exe"]) {
+    const { item, calls } = controlsFor(ec, gpu, exe);
+    assert.equal(item("intel").label, "XeSS FG (compatibility)");
+    assert.deepEqual(Array.from(item("intel").options, option => option.label), ["Automatic", "2×", "3×", "4×"]);
+    item("intel").select("1");
+    assert.equal(calls.length, 0);
+    item("intel").select("2");
+    assert.equal(calls.length, 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(calls[0])), { restore: false, group: "intel", expected: [1], target: [2], executable: exe });
+  }
+  const missing = controlsFor(ec, { mask: 0, error: "get" }, "Unknown.exe");
+  assert.ok(!missing.item("intel") && missing.item("intel-status"));
+  assert.equal(missing.calls.length, 0);
 });

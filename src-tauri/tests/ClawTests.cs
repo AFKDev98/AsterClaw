@@ -171,6 +171,45 @@ internal static class ClawTests
             "confirm firmware control before restoring zeros");
     }
 
+    static void ButtonAndIntel()
+    {
+        Check(Bridge.ButtonName(0x220058) == "quick" && Bridge.ButtonName(0x58) == "quick", "Quick Settings");
+        Check(Bridge.ButtonName(0x220029) == "center" && Bridge.ButtonName(0x29) == "center", "MSI Center");
+        foreach (uint other in new uint[] { 0, 0x22002a, 0x230058, 0x123429, uint.MaxValue })
+            Check(Bridge.ButtonName(other) == null, "unrelated event");
+
+        int current = 1, writes = 0, reads = 0;
+        var result = new Intel.Result();
+        Func<int?, int> access = next => {
+            if (next.HasValue) { ++writes; current = next.Value; }
+            else ++reads;
+            return current;
+        };
+        Intel.Override(result, 0, null, null, access);
+        Check(result.compatibility && result.mask == 15 && result.value == 1 && writes == 0 && reads == 1, "9261 GET only");
+        Intel.Override(result, 0, 1, 1, access);
+        Check(writes == 0 && reads == 2, "unchanged");
+        foreach (int target in new[] { 2, 3, 0, 1 }) {
+            int before = reads;
+            Intel.Override(result, 0, current, target, access);
+            Check(result.value == target && current == target && reads == before + 2, "verified override and restore");
+        }
+        Reject(() => Intel.Override(result, 0, 2, 3, access));
+        Reject(() => Intel.Override(result, 0, null, 2, access));
+        Reject(() => Intel.Override(result, 0, 1, 4, access));
+        Reject(() => Intel.Override(result, 0, 1, 3, next => 1));
+        Reject(() => Intel.Override(result, 0, 1, 3, next => { throw new InvalidDataException("missing profile"); }));
+        Reject(() => Intel.Override(result, 0, null, null, next => -1));
+        Reject(() => Intel.Override(result, 0, null, null, next => 4));
+        Reject(() => Intel.Override(result, 16, null, null, access));
+        Reject(() => Intel.Override(result, 14, null, null, access));
+        Reject(() => Intel.Override(result, 5, null, null, access));
+        Intel.Override(result, 3, null, null, access);
+        Check(!result.compatibility && result.mask == 3, "preserve nonzero subset");
+        Reject(() => Intel.Override(result, 3, 1, 2, access));
+        Check(writes == 4 && current == 1, "no unexpected SET");
+    }
+
     public static void Main()
     {
         const string maker = "Micro-Star International Co., Ltd.";
@@ -189,6 +228,7 @@ internal static class ClawTests
         Power();
         Fans();
         ObservedCg3em();
+        ButtonAndIntel();
         var peer = System.Threading.Tasks.Task.Run(() => Bridge.Exchange(line => line == "probe" ? "ok" : "bad"));
         Check(Bridge.Ask("probe") == "ok" && peer.Wait(3000), "same-user pipe handshake");
         var missing = Intel.Probe("", null, null, delegate(ref Intel.Init args, out IntPtr api) { throw new DllNotFoundException(); });

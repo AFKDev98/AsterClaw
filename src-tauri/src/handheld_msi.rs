@@ -65,7 +65,7 @@ pub(crate) async fn claw_control(app: AppHandle, request: Request) -> Result<Val
 pub(crate) fn game_changed(_: &AppHandle) {}
 
 #[cfg(windows)]
-pub(crate) use win::{game_changed, refresh, serve, sleep, start, stop, wake};
+pub(crate) use win::{game_changed, mouse_enabled, refresh, serve, sleep, start, stop, take_mouse, wake};
 
 #[cfg(windows)]
 mod win {
@@ -106,20 +106,36 @@ mod win {
     static LISTENING: AtomicBool = AtomicBool::new(false);
     static GENERATION: AtomicU64 = AtomicU64::new(0);
 
-    fn binding(app: &AppHandle) -> &'static str {
+    static MOUSE: Mutex<Option<button::MouseRequest>> = Mutex::new(None);
+    static MOUSE_ENABLED: AtomicBool = AtomicBool::new(false);
+
+    pub(crate) fn mouse_enabled() -> bool {
+        MOUSE_ENABLED.load(Ordering::Acquire) && LISTENING.load(Ordering::Acquire)
+    }
+
+    fn binding(app: &AppHandle) -> button::Binding {
         let state = app.state::<AppState>();
-        let Ok(user) = state.user.lock() else { return "off" };
-        match user.settings.aster.as_ref().and_then(|v| v.get("clawButton")).and_then(Value::as_str) {
-            None | Some("quick") => "quick",
-            Some("center") => "center",
-            _ => "off",
-        }
+        let Ok(user) = state.user.lock() else { return button::Binding::Off };
+        let settings = user.settings.aster.as_ref();
+        button::Binding::from_settings(
+            settings.and_then(|v| v.get("clawButton")).and_then(Value::as_str),
+            settings.and_then(|v| v.get("clawMouse")).and_then(Value::as_bool),
+        )
+    }
+
+    // The WMI worker never injects input. Only the ordinary Aster pad loop
+    // can consume this request and decide whether the window is still valid.
+    pub(crate) fn take_mouse(window: isize) -> bool {
+        if !mouse_enabled() { return false; }
+        let request = MOUSE.lock().unwrap_or_else(|e| e.into_inner()).take();
+        request.is_some_and(|event| event.matches(window, std::time::Instant::now()))
     }
 
     fn stop_buttons() {
         let mut child = BUTTON_CHILD.lock().unwrap_or_else(|e| e.into_inner());
         GENERATION.fetch_add(1, Ordering::AcqRel);
         LISTENING.store(false, Ordering::Release);
+        MOUSE.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(mut old) = child.take() {
             drop(old.stdin.take());
             let _ = old.kill();
@@ -128,7 +144,12 @@ mod win {
     }
 
     fn ensure_buttons(app: &AppHandle) {
-        if binding(app) == "off" { return stop_buttons(); }
+        let keys = binding(app);
+        let mouse = matches!(keys, button::Binding::Quick { mouse: true });
+        if MOUSE_ENABLED.swap(mouse, Ordering::AcqRel) && !mouse {
+            MOUSE.lock().unwrap_or_else(|e| e.into_inner()).take();
+        }
+        if keys == button::Binding::Off { return stop_buttons(); }
         let mut slot = BUTTON_CHILD.lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_some() || ASLEEP.load(Ordering::Acquire) || CLOSED.load(Ordering::Acquire) { return; }
         let Some(mut command) = helper() else { return };
@@ -141,7 +162,7 @@ mod win {
         let reader = std::thread::Builder::new().name("claw-buttons".into()).spawn(move || {
             let current = || GENERATION.load(Ordering::Acquire) == generation
                 && !CLOSED.load(Ordering::Acquire) && !ASLEEP.load(Ordering::Acquire);
-            let mut last = button::Press::default();
+            let mut keys = button::Buttons::default();
             let mut requested = false;
             for line in BufReader::new(output).lines().map_while(Result::ok) {
                 if !current() { return; }
@@ -159,8 +180,15 @@ mod win {
                     }
                     "quick" | "center" => {
                         crate::log::info(&format!("Claw: MSI_Event {line}"));
-                        if button::selected(Some(binding(&app)), &line) && last.accept(std::time::Instant::now()) {
-                            crate::guide::claw_panel(&app);
+                        let at = std::time::Instant::now();
+                        let window = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } as isize;
+                        match keys.press(binding(&app), &line, at) {
+                            Some(button::Action::Panel) if current() => crate::guide::claw_panel(&app),
+                            Some(button::Action::Mouse) if window != 0 => {
+                                let mut pending = MOUSE.lock().unwrap_or_else(|e| e.into_inner());
+                                if current() { *pending = Some(button::MouseRequest { window, at }); }
+                            }
+                            _ => {}
                         }
                     }
                     _ => break,
@@ -176,6 +204,7 @@ mod win {
                 let _ = child.wait();
             }
             LISTENING.store(false, Ordering::Release);
+            MOUSE.lock().unwrap_or_else(|e| e.into_inner()).take();
             drop(slot);
             crate::log::warn("Claw: MSI_Event unavailable; use the controller shortcut");
             refresh();

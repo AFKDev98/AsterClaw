@@ -34,6 +34,7 @@ struct State {
     pending: bool,
     /// The mouse and keyboard turned on with the shortcut: the hints stay until R3, for this time only.
     mouse: bool,
+    claw: bool,
     mouse_off: bool,
     keyboard: bool,
     setup_gesture: Option<(u32, u64)>,
@@ -44,7 +45,7 @@ struct State {
 
 static STATE: Mutex<State> = Mutex::new(State {
     off: false, full: false, browser: false, configuration: None, dialog: false, manual: false,
-    offer: false, pending: false, mouse: false, mouse_off: false, keyboard: false, setup_gesture: None,
+    offer: false, pending: false, mouse: false, claw: false, mouse_off: false, keyboard: false, setup_gesture: None,
     shown: false, last: None, held: [false; 2],
 });
 static SHOWN: AtomicU64 = AtomicU64::new(0);
@@ -59,6 +60,7 @@ pub struct Hints {
     offer: bool,
     pending: bool,
     mouse: bool,
+    claw: bool,
     keyboard: bool,
     language: String,
     theme: &'static str,
@@ -78,6 +80,7 @@ fn hints(app: &AppHandle, state: &State) -> Hints {
         offer: state.offer,
         pending: state.pending,
         mouse: state.mouse,
+        claw: state.claw,
         keyboard: state.keyboard,
         // Any of Aster's languages: the page loads its strings and ignores what it doesn't know.
         language: Some(user.settings.language.as_str())
@@ -116,6 +119,11 @@ pub(crate) fn mouse_started() {
 /// Only current pad activity may reveal hints on a game's configuration window.
 #[cfg(windows)]
 pub(crate) fn tick(app: &AppHandle, front: isize, scope: Option<Scope>, activity: bool, l3: bool, r3: bool) {
+    tick_with_layout(app, front, scope, activity, l3, r3, false);
+}
+
+#[cfg(windows)]
+pub(crate) fn tick_with_layout(app: &AppHandle, front: isize, scope: Option<Scope>, activity: bool, l3: bool, r3: bool, claw: bool) {
     let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
     let pressed = [l3 && !state.held[0], r3 && !state.held[1]];
     state.held = [l3, r3];
@@ -146,7 +154,9 @@ pub(crate) fn tick(app: &AppHandle, front: isize, scope: Option<Scope>, activity
     let browser = scope == Scope::Browser;
     let mouse = scope == Scope::Anywhere;
     let keyboard = crate::external_keyboard::manual_scope(scope);
-    let mut changed = state.browser != browser || state.mouse != mouse || state.keyboard != keyboard;
+    let claw = mouse && claw;
+    let mut changed = state.browser != browser || state.mouse != mouse || state.keyboard != keyboard || state.claw != claw;
+    state.claw = claw;
     state.browser = browser;
     state.mouse = mouse;
     state.keyboard = keyboard;
@@ -154,7 +164,7 @@ pub(crate) fn tick(app: &AppHandle, front: isize, scope: Option<Scope>, activity
         if mouse { state.mouse_off = !state.mouse_off; } else { state.off = !state.off; }
         if (if mouse { state.mouse_off } else { state.off }) && state.shown { state.shown = false; conceal(app, hints(app, &state), FADE); }
     }
-    if pressed[0] {
+    if pressed[0] && !claw {
         if !manual && !offer { state.full = !state.full; }
         if mouse { state.mouse_off = false; } else { state.off = false; }
         changed = true;

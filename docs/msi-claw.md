@@ -2,9 +2,15 @@
 
 Questa è un'integrazione sperimentale. Usa il Control Center di Aster anche sul desktop. Non modifica Gaming Mode di Windows, Game Bar, i programmi di avvio, i servizi, i driver o la shell. Prima di scegliere Aster come shell prova i controlli in modalità desktop e verifica il ritorno alle impostazioni iniziali.
 
-## Tasto fisico in gioco
+## Pulsanti fisici e mouse software
 
 Sul modello CG3EM con scheda MS-1T91 premi brevemente **Quick Settings**. Aster prova ad aprire il proprio Centro di controllo con la stessa gestione del focus di Home. Il tasto dedicato non usa Win+G e ignora la preferenza che assegna Home a Game Bar nei giochi Xbox. Non serve avviare Explorer. Per cambiare tasto vai in **Impostazioni rapide → Prestazioni → Pulsante Centro di controllo**. Scegli **MSI Center M** per provare l'altro tasto fisico oppure disattiva il collegamento. Il nome indica il pulsante, puoi tenere il software MSI disabilitato. Come alternativa configura la combinazione View + Menu per Home nelle impostazioni dei dispositivi.
+
+Con **Quick Settings** assegnato al pannello, una pressione breve di **MSI Center M** alterna il mouse software e i comandi del controller per il programma in primo piano. Nelle impostazioni rapide puoi disattivare **Prestazioni → Pulsante MSI Center M → Mouse / controller**. Se assegni il pannello al tasto MSI, questo apre solo il pannello. L'opzione di spegnimento del collegamento principale disabilita entrambi.
+
+Nel menu di OptiScaler aperto sopra il gioco, premi MSI dopo aver aperto il menu e rilascia gli stick per un istante. Muovi il puntatore con lo stick destro, scorri con il sinistro, fai clic con LB e clic destro con RB. R3 nasconde o mostra i suggerimenti. Premi di nuovo MSI prima di riprendere la partita. Il pulsante non apre OptiScaler. Il gioco e il menu sovrapposto condividono un processo, quindi chiudere solo il menu non annulla la scelta.
+
+Aster usa il suo mouse software per il programma attivo e non commuta la modalità HID della console. Le finestre di Aster conservano la navigazione nativa e il Centro di controllo aperto non passa il comando al gioco. L'avvio di un gioco non attiva la modalità mouse. Dove Aster offre già il mouse, il primo tocco lo spegne e il secondo ripristina i comandi abituali. Il profilo con i dorsali si applica al mouse attivato manualmente su una finestra priva di controlli dedicati. Il mouse software non esclude il controller fisico dai giochi che lo leggono direttamente.
 
 Aster ascolta temporaneamente `MSI_Event` in `root\wmi` e scarta le ripetizioni entro 300 ms. Se Windows nega l'accesso, tenta la stessa lettura tramite l'attività di Aster già autorizzata. L'ascolto si interrompe con la chiusura del programma, in sospensione e quando disattivi il collegamento. Il log riporta `Claw: MSI_Event listening` quando la sottoscrizione è pronta, poi `quick` o `center` per i soli eventi riconosciuti. La sottoscrizione da sola non conferma il codice del tasto.
 
@@ -94,6 +100,8 @@ Eseguire le prove di scrittura solo con il proprietario presente e dopo autorizz
 7. [ ] Su un titolo con XeSS FG e XeLL verificare separatamente Globale e applicazione, con LSFG spento. Annotare il valore iniziale e scegliere 3× in un solo ambito leggibile. Riaprire il pannello e controllare il valore. Riavviare il gioco se necessario, confrontare con il valore iniziale nella stessa scena e ripristinare. Con profilo assente controllare che il globale resti invariato. Verificare a parte il widget Lossless Scaling preesistente.
 8. [ ] Solo dopo le verifiche desktop, se si sceglie Gaming Mode di Aster, ripetere l'apertura del Control Center senza Game Bar. Per il desktop usare il Control Center. All'accesso tenere premuto Esc o Shift. In emergenza tenere premuto Ctrl+Alt+Shift+D, come indicato nel README di Aster.
 9. [ ] Avviare a freddo direttamente nella shell Aster senza Explorer, Game Bar o helper di terze parti. Provare una pressione di Quick Settings nella home e poi in un gioco, chiudere e controllare il ritorno degli input. Ripetere dopo la sospensione. Selezionare MSI Center M, poi disattivare il collegamento e verificare che la combinazione alternativa resti utilizzabile. Un passaggio dal desktop al Gaming Mode non verifica questo scenario.
+
+10. [ ] Verificare in una finestra normale che MSI alterni il mouse e il controller. Ripetere nel menu di OptiScaler. Controllare scorrimento, clic, trascinamento, rilascio del clic passando al controller con LB premuto, e ritorno al gioco. Provare la disattivazione e verificare che una pressione di MSI non apra anche il pannello. Controllare gli input del gioco in una scena sicura.
 
 ## Contratti e limiti della verifica
 

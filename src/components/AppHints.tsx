@@ -11,6 +11,7 @@ type State = {
   visible: boolean; full: boolean; browser: boolean; configuration: boolean; manual: boolean; offer: boolean; pending: boolean;
   /** The pad's mouse and keyboard turned on with the shortcut, over any program. */
   mouse: boolean;
+  claw?: boolean;
   /** View, or a press of the touchpad, opens Aster's keyboard here. */
   keyboard: boolean;
   language?: string; theme?: string; accent?: string | null;
@@ -63,6 +64,12 @@ export function AppHints() {
     ["y", pad("y"), t("Enable controls")],
   ] : state.manual ? [
     ["manual", null, t("Use a mouse or keyboard for this window.")],
+  ] : state.claw ? [
+    ["rs", stick(false, false), t("Mouse")],
+    ["ls", stick(true, false), t("Scroll")],
+    ["lb", pad("lb"), t("Click")],
+    ["rb", pad("rb"), t("Right click")],
+    ["r3", stick(false, true), t("Hide hints")],
   ] : [
     ["ls", stick(true, false), t("Mouse")],
     ["rs", stick(false, false), t("Scroll")],
@@ -94,7 +101,7 @@ export function AppHints() {
   return <div className="app aster-app-hints aster-dark"
     data-visible={state.visible || undefined} style={accent ? { "--accent": accent } as CSSProperties : undefined}>
     <div className="app-hints-band">
-      {state.full && !state.manual && !state.offer && <div className="hintbar app-hints-row" data-fit="">
+      {state.full && !state.claw && !state.manual && !state.offer && <div className="hintbar app-hints-row" data-fit="">
         <div className="hint-group">{more.map(([id, glyph, text]) => <span className="hint" key={id}>{glyph}{text}</span>)}</div>
       </div>}
       <div className="hintbar app-hints-row" data-fit="">

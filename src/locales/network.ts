@@ -159,6 +159,8 @@ const entries = [
   ["Fan curve", "Curva ventole", "Courbe de ventilation", "Lüfterkurve", "Curva de ventilación", "Кривая вентиляторов"],
   ["Fan", "Ventola", "Ventilateur", "Lüfter", "Ventilador", "Вентилятор"],
   ["Restart the game", "Riavvia il gioco", "Redémarrez le jeu", "Spiel neu starten", "Reinicia el juego", "Перезапустите игру"],
+  ["MSI Center M button", "Pulsante MSI Center M", "Bouton MSI Center M", "MSI Center M-Taste", "Botón MSI Center M", "Кнопка MSI Center M"],
+  ["Mouse / controller", "Mouse / controller", "Souris / manette", "Maus / Controller", "Ratón / mando", "Мышь / геймпад"],
   ["Control Center button", "Pulsante Centro di controllo", "Bouton du centre de contrôle", "Taste für das Kontrollzentrum", "Botón del centro de control", "Кнопка центра управления"],
   ["Button unavailable. Use the controller shortcut.", "Pulsante non disponibile. Usa la scorciatoia del controller.", "Bouton indisponible. Utilisez le raccourci de la manette.", "Taste nicht verfügbar. Verwende das Controller-Kürzel.", "Botón no disponible. Usa el atajo del mando.", "Кнопка недоступна. Используйте сочетание кнопок геймпада."],
   ["XeSS FG (compatibility)", "XeSS FG (compatibilità)", "XeSS FG (compatibilité)", "XeSS FG (Kompatibilität)", "XeSS FG (compatibilidad)", "XeSS FG (совместимость)"],

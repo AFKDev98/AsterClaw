@@ -60,16 +60,16 @@ test("the Claw controls are registered and do not start Lossless Scaling", () =>
 
 // Exercise the actual choice handlers with a snapshot from the bridge. No
 // hardware, Aster instance, driver or real settings file is touched.
-function controlsFor(ec, gpu, executable = "", clawButton) {
+function controlsFor(ec, gpu, executable = "", clawButton, clawMouse) {
   const calls = [], settings = [];
   const snapshot = [ec, gpu, executable];
   const hook = runInNewContext(stripTypeScriptTypes(source.slice(source.indexOf("type Group")).replaceAll("export ", "")) +
     "\nuseClawControls", {
-      useStore: get => get({ games: [], settings: { aster: { clawButton } } }),
+      useStore: get => get({ games: [], settings: { aster: { clawButton, clawMouse } } }),
       useEffect() {}, useRef: current => ({ current }),
       useState: initial => [snapshot.length ? snapshot.shift() : initial, () => {}],
       t: text => text, toast() {},
-      patchAster: async patch => { settings.push(patch.clawButton); },
+      patchAster: async patch => { settings.push(patch.clawButton ?? patch.clawMouse); },
       invoke: async (_, { request }) => { calls.push(request); return {}; },
     });
   const items = hook(true);
@@ -85,6 +85,18 @@ test("Quick Settings is selectable without EC access and never triggers a write"
   assert.deepEqual(calls, []);
   assert.equal(controlsFor({ model: "A2vm" }).item("button"), undefined);
   assert.equal(controlsFor({ model: "Cg3em", buttonsReady: false }, undefined, "", "off").item("button-status"), undefined);
+});
+
+test("MSI toggles software mouse only while Quick Settings owns the panel", () => {
+  const ec = { model: "Cg3em", buttonsReady: true };
+  const { item, calls, settings } = controlsFor(ec);
+  assert.equal(item("button").value, "quick");
+  assert.equal(item("mouse").value, "mouse");
+  for (const id of ["off", "invalid", "mouse"]) item("mouse").select(id);
+  assert.deepEqual(settings, [false, true]);
+  assert.deepEqual(calls, []);
+  assert.equal(controlsFor(ec, undefined, "", "quick", false).item("mouse").value, "off");
+  for (const key of ["off", "center"]) assert.equal(controlsFor(ec, undefined, "", key).item("mouse"), undefined);
 });
 
 test("XeSS compatibility requires explicit choice and preserves the exact scope", () => {

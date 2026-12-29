@@ -370,6 +370,7 @@ export interface AsterSettings {
   setupPad?: boolean;
   homeShortcut?: number;
   clawButton?: "quick" | "center" | "off";
+  clawMouse?: boolean;
   gamingCursorAutoHide?: boolean;
   gamingCursorDelay?: number;
   gamingStartupProcesses?: string[];

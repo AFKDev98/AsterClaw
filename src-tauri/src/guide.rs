@@ -1308,6 +1308,7 @@ mod native {
             let mut volume_hold = super::guide_gesture::VolumeHold::default();
             let mut pad_control_chord = super::guide_gesture::PadControlChord::default();
             let mut pad_mouse = super::guide_gesture::PadMouseOverride::default();
+            let mut claw_was_enabled = false;
             let mut pad_mouse_check = Instant::now();
             // A click of that mouse opened or reached another program's window: the mouse goes on there.
             let mut mouse_clicked: Option<(u32, Instant, bool)> = None;
@@ -1854,9 +1855,21 @@ mod native {
                     pad_mouse_check = now;
                     pad_mouse.expire(crate::launch_curtain::live_process_creation);
                 }
-                if pad_control_chord.sample(guide_previously_down, toggle_down) {
+                let claw_enabled = crate::handheld_msi::mouse_enabled();
+                if claw_was_enabled && !claw_enabled {
+                    pad_mouse.clear_claw();
+                    app_controller.set_claw_mouse(false);
+                }
+                claw_was_enabled = claw_enabled;
+                // Consume each MSI press once, even when a panel or secure desktop
+                // owns the input. Never apply a stale press to a different window.
+                let claw_mouse = claw_enabled && crate::handheld_msi::take_mouse(foreground as isize)
+                    && !panel_open && call_target.is_none() && !pads.is_empty()
+                    && super::input_available() && crate::app_controller::input_desktop_matches()
+                    && GetForegroundWindow() == foreground;
+                if pad_control_chord.sample(guide_previously_down, toggle_down) || claw_mouse {
                     // With no window in front for a moment, the program that was there last is the one meant.
-                    let pid = match window_pid(foreground) { 0 => last_owner, pid => pid };
+                    let pid = match window_pid(foreground) { 0 if !claw_mouse => last_owner, pid => pid };
                     // Aster's own windows already work with the pad; there the shortcut only says so.
                     let state = (pid != 0 && pid != std::process::id()).then(|| {
                         // What the window does with the pad when no choice is held: the same scope the loop
@@ -1865,7 +1878,12 @@ mod native {
                         let scope = controller_scope(&app, foreground);
                         let default_on = crate::app_controller::pad_scope(gameplay, scope.is_some_and(|scope| !scope.allowed_over_game())
                             && crate::launcher::foreground_is_tracked_game(foreground), scope).is_some();
-                        pad_mouse.toggle(pid, crate::launch_curtain::live_process_creation(pid), default_on)
+                        let created = crate::launch_curtain::live_process_creation(pid);
+                        // Gameplay skips AppController::tick when the override is off.
+                        // Release held inputs here, even if the click is still down.
+                        app_controller.reset();
+                        if claw_mouse { pad_mouse.toggle_claw(pid, created, default_on) }
+                        else { pad_mouse.toggle(pid, created, default_on) }
                     });
                     mouse_clicked = None;
                     mouse_raised = 0;
@@ -2069,6 +2087,7 @@ mod native {
                     }
                 }
                 if (gameplay && forced != Some(true)) || call_target.is_some() {
+                    app_controller.set_claw_mouse(false);
                     crate::app_hints::tick(&app, foreground as isize, None, false, false, false);
                     // Keep the keyboard responsive during a call even without a gamepad.
                     std::thread::sleep(Duration::from_millis(8));
@@ -2120,7 +2139,9 @@ mod native {
                     let held = (0..SDL_GAMEPAD_BUTTON_COUNT).any(|button| pressed(pad.handle, button));
                     (moved || held, pressed(pad.handle, 7), pressed(pad.handle, 8))
                 });
-                crate::app_hints::tick(&app, foreground as isize, hinted, stirred, l3, r3);
+                let claw_layout = claw_enabled && scope == Some(Scope::Anywhere) && pad_mouse.claw_mouse(front_owner);
+                app_controller.set_claw_mouse(claw_layout);
+                crate::app_hints::tick_with_layout(&app, foreground as isize, hinted, stirred, l3, r3, claw_layout);
                 if typing.is_none() { keyboard_pad.reset(); }
                 if let Some(scope) = scope {
                     if let Some((id, pad)) = controller {

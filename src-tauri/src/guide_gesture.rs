@@ -95,7 +95,7 @@ impl VolumeHold {
 pub(super) struct PadMouseOverride { held: Vec<MouseChoice> }
 
 #[derive(Clone, Copy)]
-struct MouseChoice { pid: u32, created: Option<u64>, on: bool, followed: bool }
+struct MouseChoice { pid: u32, created: Option<u64>, on: bool, followed: bool, claw: bool }
 
 impl PadMouseOverride {
     pub(super) fn get(&self, pid: u32) -> Option<bool> {
@@ -109,7 +109,7 @@ impl PadMouseOverride {
 
     /// The mouse reached `pid` from a program that has it. A choice already made there stays.
     pub(super) fn follow(&mut self, pid: u32, created: Option<u64>) {
-        if pid != 0 && self.get(pid).is_none() { self.held.push(MouseChoice { pid, created, on: true, followed: true }); }
+        if pid != 0 && self.get(pid).is_none() { self.held.push(MouseChoice { pid, created, on: true, followed: true, claw: false }); }
     }
 
     /// `pid` turned out to be a game being played: only a press of the shortcut gives it the mouse.
@@ -120,7 +120,7 @@ impl PadMouseOverride {
     /// `created`: the process's creation time, so a later process reusing the id never inherits the choice.
     pub(super) fn set(&mut self, pid: u32, created: Option<u64>, on: bool) {
         self.held.retain(|choice| choice.pid != pid);
-        if pid != 0 { self.held.push(MouseChoice { pid, created, on, followed: false }); }
+        if pid != 0 { self.held.push(MouseChoice { pid, created, on, followed: false, claw: false }); }
     }
 
     /// The shortcut was used on the program `pid`. `default_on`: whether the pad drives that window now when
@@ -138,6 +138,22 @@ impl PadMouseOverride {
             self.set(pid, created, on);
         }
         on
+    }
+
+    // A dedicated Claw press uses Aster’s existing per-process override. A
+    // normal Home chord, a dialog or a newly launched game keeps its own layout.
+    pub(super) fn toggle_claw(&mut self, pid: u32, created: Option<u64>, default_on: bool) -> bool {
+        let on = self.toggle(pid, created, default_on);
+        if let Some(choice) = self.held.iter_mut().find(|c| c.pid == pid) { choice.claw = true; }
+        on
+    }
+
+    pub(super) fn clear_claw(&mut self) {
+        self.held.retain(|c| !c.claw);
+    }
+
+    pub(super) fn claw_mouse(&self, pid: u32) -> bool {
+        self.held.iter().any(|c| c.pid == pid && c.on && c.claw)
     }
 
     /// Forgets the choice once its process has gone. `alive` gives a live process's creation time.
@@ -565,6 +581,35 @@ mod tests {
         assert!(choice.toggle(61, Some(1), false));
         assert_eq!(choice.get(61), Some(true));
         assert_eq!(choice.get(60), Some(true));
+    }
+
+    #[test]
+    fn handheld_claw_mouse_is_manual_and_local_to_the_process() {
+        let mut choice = PadMouseOverride::default();
+        assert!(choice.toggle_claw(41, Some(1), false));
+        assert!(choice.claw_mouse(41));
+        assert_eq!(choice.get(42), None);
+        choice.follow(42, Some(2));
+        assert!(!choice.claw_mouse(42));
+        choice.drop_followed(42);
+        assert_eq!(choice.get(42), None);
+        assert!(!choice.toggle_claw(41, Some(1), false));
+        assert_eq!(choice.get(41), None);
+        assert!(!choice.claw_mouse(41));
+        assert!(choice.toggle(41, Some(1), false));
+        assert!(!choice.claw_mouse(41));
+        assert!(!choice.toggle_claw(41, Some(1), false));
+        assert!(choice.toggle_claw(41, Some(1), false));
+        choice.expire(|_| Some(3));
+        assert!(!choice.claw_mouse(41));
+        assert!(choice.toggle_claw(41, Some(3), false));
+        choice.set(45, Some(4), true);
+        choice.clear_claw();
+        assert_eq!(choice.get(41), None);
+        assert_eq!(choice.get(45), Some(true));
+        assert!(!choice.toggle_claw(42, Some(2), true));
+        assert!(choice.toggle_claw(42, Some(2), true));
+        assert_eq!(choice.get(42), None);
     }
 
     #[test]

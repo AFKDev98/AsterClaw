@@ -101,6 +101,7 @@ let absent = false;
 export function useClawControls(active: boolean): Control[] {
   const games = useStore((state) => state.games);
   const binding = useStore((state) => state.settings?.aster?.clawButton ?? "quick");
+  const mouse = useStore((state) => state.settings?.aster?.clawMouse ?? true);
   const [ec, setEc] = useState<Reading>();
   const [gpu, setGpu] = useState<Intel>();
   const [executable, setExecutable] = useState("");
@@ -186,6 +187,13 @@ export function useClawControls(active: boolean): Control[] {
       if (value !== "quick" && value !== "center" && value !== "off") return;
       void patchAster({ clawButton: value }).catch(() => toast(t("Unavailable"), "warn")).finally(reload);
     });
+  if (binding === "quick") {
+    choice("mouse", t("MSI Center M button"), mouse ? "mouse" : "off",
+      [["mouse", t("Mouse / controller")], ["off", t("Off")]], (value) => {
+        if (value !== "mouse" && value !== "off") return;
+        void patchAster({ clawMouse: value === "mouse" }).catch(() => toast(t("Unavailable"), "warn")).finally(reload);
+      });
+  }
   if (binding !== "off" && ec.buttonsReady === false)
     action("button-status", "MSI_Event", t("Button unavailable. Use the controller shortcut."));
 

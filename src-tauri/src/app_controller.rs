@@ -559,6 +559,7 @@ fn projected_step(at: POINT, bounds: RECT, scale: f64, motion: [i32; 2], carry: 
 }
 
 pub struct AppController {
+    claw_mouse: bool,
     target: Option<(isize, u32, Scope)>,
     armed: bool,
     cursor_ready: bool,
@@ -579,7 +580,7 @@ pub struct AppController {
 impl Default for AppController {
     fn default() -> Self {
         Self {
-            target: None, armed: false, cursor_ready: false, setup_request: false, deferred_start: false, start_chord: false,
+            claw_mouse: false, target: None, armed: false, cursor_ready: false, setup_request: false, deferred_start: false, start_chord: false,
             held: [false; CONTROLS.len()], latched: [false; CONTROLS.len()], repeat: [None; CONTROLS.len()],
             position: [0.0, 0.0], projected_carry: [0.0; 2], wheel: 0.0, wheel_speed: 0.0, last: Instant::now(),
         }
@@ -627,6 +628,13 @@ impl AppController {
         assert!(tick(0, true).is_empty());
         assert_eq!(tick(1, true), [(INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN), (INPUT_MOUSE, MOUSEEVENTF_LEFTUP)]);
         assert!(tick(1, true).is_empty(), "the click must not repeat");
+    }
+
+    pub(crate) fn set_claw_mouse(&mut self, enabled: bool) {
+        if enabled != self.claw_mouse {
+            self.reset();
+            self.claw_mouse = enabled;
+        }
     }
 
     pub fn reset(&mut self) {
@@ -710,20 +718,29 @@ impl AppController {
                 self.held.fill(false);
                 self.repeat.fill(None);
             } else {
-                *self = Self { target, ..Self::default() };
+                *self = Self { target, claw_mouse: self.claw_mouse, ..Self::default() };
             }
         }
         let dt = now.saturating_duration_since(self.last).as_secs_f32().min(0.04);
         self.last = now;
         let seed_on_gesture = setup || matches!(scope, Scope::Browser | Scope::AccountPanel | Scope::Application | Scope::ElevatedApp);
-        let [x, y] = pointer_vector(signed_axis(unsafe { axis(pad, 0) }), signed_axis(unsafe { axis(pad, 1) }));
-        let scroll = pointer_vector(0.0, signed_axis(unsafe { axis(pad, 3) }))[1];
+        let claw = self.claw_mouse && scope == Scope::Anywhere;
+        let (horizontal, vertical, wheel) = if claw { (2, 3, 1) } else { (0, 1, 3) };
+        let [x, y] = pointer_vector(signed_axis(unsafe { axis(pad, horizontal) }), signed_axis(unsafe { axis(pad, vertical) }));
+        let scroll = pointer_vector(0.0, signed_axis(unsafe { axis(pad, wheel) }))[1];
         let mut buttons = [false; CONTROLS.len()];
-        for (index, button) in PAD_BUTTONS.into_iter().enumerate() {
-            buttons[index] = unsafe { pressed(pad, button) };
+        if claw {
+            // Mouse only. LB/RB must not also navigate, and a face button
+            // in a game's overlay must not generate a keyboard shortcut.
+            buttons[0] = unsafe { pressed(pad, 9) };
+            buttons[1] = unsafe { pressed(pad, 10) };
+        } else {
+            for (index, button) in PAD_BUTTONS.into_iter().enumerate() {
+                buttons[index] = unsafe { pressed(pad, button) };
+            }
+            buttons[11] = unsafe { axis(pad, 4) } > 15000;
+            buttons[12] = unsafe { axis(pad, 5) } > 15000;
         }
-        buttons[11] = unsafe { axis(pad, 4) } > 15000;
-        buttons[12] = unsafe { axis(pad, 5) } > 15000;
 
         // The A pressed to launch an app and the stick used in Aster are neutralized
         // once at the handoff, so opening an app cannot click its first window by itself.
@@ -888,6 +905,39 @@ impl AppController {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handheld_claw_pointer_scroll_and_bumpers_are_mouse_only() {
+        // Use the ordinary delivery stub. No Windows input or controller needed.
+        struct Sample { buttons: u32, axes: [i16; 6] }
+        unsafe extern "C" fn axis(pad: *mut c_void, index: i32) -> i16 {
+            (*pad.cast::<Sample>()).axes[index as usize]
+        }
+        unsafe extern "C" fn pressed(pad: *mut c_void, button: i32) -> bool {
+            (*pad.cast::<Sample>()).buttons & (1 << button) != 0
+        }
+        let sample = |buttons, axes| {
+            let mut controller = AppController::default();
+            controller.set_claw_mouse(true);
+            let mut events = Vec::new();
+            for mut pad in [Sample { buttons: 0, axes: [0; 6] }, Sample { buttons, axes }] {
+                controller.last = Instant::now() - Duration::from_millis(40);
+                controller.tick_with(1 as HWND, Scope::Anywhere, 1, (&mut pad as *mut Sample).cast(),
+                    axis, pressed, |_| true, |_| unreachable!(), |_, batch| {
+                        for input in batch {
+                            assert_eq!(input.r#type, INPUT_MOUSE);
+                            events.push(unsafe { input.Anonymous.mi.dwFlags });
+                        }
+                    });
+            }
+            events
+        };
+        assert_eq!(sample(1 << 9, [0; 6]), [MOUSEEVENTF_LEFTDOWN]);
+        assert_eq!(sample(1 << 10, [0; 6]), [MOUSEEVENTF_RIGHTDOWN]);
+        assert_eq!(sample(0, [0, 0, 32767, 0, 0, 0]), [MOUSEEVENTF_MOVE]);
+        assert_eq!(sample(0, [0, 32767, 0, 0, 0, 0]), [MOUSEEVENTF_WHEEL]);
+        assert!(sample(15, [32767, 0, 0, 0, 32767, 32767]).is_empty());
+    }
 
     #[test]
     fn a_game_window_is_never_driven_as_an_app() {

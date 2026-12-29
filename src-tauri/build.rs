@@ -1,4 +1,21 @@
+// The same .NET Framework compiler used by the Windows setup. Tauri copies
+// this resource next to the executable for development and MSI builds.
+#[cfg(windows)]
+fn claw() {
+    println!("cargo:rerun-if-changed=claw");
+    let compiler = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+        .join(r"Microsoft.NET\Framework64\v4.0.30319\csc.exe");
+    let status = std::process::Command::new(compiler)
+        .args(["/nologo", "/platform:x64", "/optimize+", "/r:System.Management.dll",
+            "/r:System.Web.Extensions.dll", "/out:resources/Claw/AsterClaw.exe",
+            "claw/Bridge.cs", "claw/Firmware.cs", "claw/Intel.cs"])
+        .status().expect("Windows .NET Framework compiler");
+    assert!(status.success(), "AsterClaw failed to compile");
+}
+
 fn main() {
+    #[cfg(windows)]
+    claw();
     let dir = "vendor/kodi-bitstream";
     println!("cargo:rerun-if-changed={dir}");
     cc::Build::new()

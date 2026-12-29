@@ -551,13 +551,13 @@ fn serve() -> bool {
 
 /// The elevated task's half. True when the task has nothing left to do.
 pub(crate) fn run_task_request() -> bool {
-    if !serve() { return false; }
+    if !serve() && !crate::handheld_msi::serve() { return false; }
     // Windows starts this task once at a time, and the others that use it ask once and wait: whatever was asked while
     // this one worked is answered here, as in handheld_lenovo.rs.
     let mut last = Instant::now();
     while last.elapsed() < Duration::from_secs(1) {
         if crate::setup_pad::request_waiting() { return false; }
-        if serve() || crate::gog_move::run_task_request() || crate::ubisoft_installs::run_task_request() { last = Instant::now(); }
+        if serve() || crate::handheld_msi::serve() || crate::gog_move::run_task_request() || crate::ubisoft_installs::run_task_request() { last = Instant::now(); }
         std::thread::sleep(Duration::from_millis(50));
     }
     !crate::setup_pad::request_waiting()
@@ -573,6 +573,7 @@ pub(crate) fn beside() -> Option<Beside> {
     std::thread::Builder::new().name("frame meter".into()).spawn(move || {
         while !ended.load(Ordering::Acquire) {
             serve();
+            crate::handheld_msi::serve();
             std::thread::sleep(Duration::from_millis(100));
         }
     }).ok()?;

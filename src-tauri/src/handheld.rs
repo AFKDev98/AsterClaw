@@ -1,8 +1,8 @@
 //! Handheld PCs: which one this is, its maker's own program, and the power limit its maker lets a program set.
 //!
-//! Only what the maker left on the device is used: ASUS' ACPI device (handheld_asus.rs) and Lenovo's WMI classes
-//! (handheld_lenovo.rs). Nothing is installed, no service is stopped, no fan is driven. A PC that is not named here
-//! has no rows, no thread and no file.
+//! ASUS' ACPI device and Lenovo's WMI classes use the shared limit path below.
+//! MSI has its own transactions (handheld_msi.rs). Nothing is installed and no service is stopped.
+//! A PC that is not named here has no rows, no thread and no file.
 //!
 //! The ids, the order of the writes and the ranges are those of G-Helper by seerge, Panel de Control by Hooandee and
 //! Lenovo Legion Toolkit (all GPL-3.0), written again here.
@@ -22,6 +22,7 @@ pub(crate) enum Board {
     /// With the least each of the two boosts takes.
     Asus(Limits, [u32; 2]),
     Lenovo(Limits),
+    Msi(crate::handheld_msi::Model),
     /// Recognised, with no way to set a limit that is known to work.
     Programs,
 }
@@ -73,7 +74,9 @@ fn board_of(maker: &str, product: &str, board_maker: &str, board: &str) -> Optio
             _ => None,
         };
     }
-    if maker.starts_with("MICRO-STAR") { return product.contains("CLAW").then_some(Board::Programs); }
+    if maker.starts_with("MICRO-STAR") && product.contains("CLAW") {
+        return Some(Board::Msi(crate::handheld_msi::identify(&product, &board_maker, &board)));
+    }
     // The Zone is also sold under its factory's name, with its board as the only word of what it is.
     if [&maker, &board_maker].iter().any(|name| name.starts_with("ZOTAC") || name.starts_with("PC PARTNER")) {
         return (product.contains("GAMING ZONE") || board == "G0A1W").then_some(Board::Programs);
@@ -208,14 +211,14 @@ mod power {
     fn last() -> MutexGuard<'static, Option<(Instant, Option<Reading>)>> { LAST.lock().unwrap_or_else(|error| error.into_inner()) }
 
     fn kind(board: Board) -> &'static str {
-        match board { Board::Asus(..) => "asus", Board::Lenovo(_) => "lenovo", Board::Programs => "" }
+        match board { Board::Asus(..) => "asus", Board::Lenovo(_) => "lenovo", Board::Programs | Board::Msi(_) => "" }
     }
 
     fn device(board: Board, order: Order, patience: Duration) -> Option<Reading> {
         let reading = match board {
             Board::Asus(limits, boost) => asus::perform(limits, boost, order),
             Board::Lenovo(limits) => lenovo::ask(limits, order, patience),
-            Board::Programs => None,
+            Board::Programs | Board::Msi(_) => None,
         };
         *last() = (reading.is_some() || order == Order::Read).then(|| (Instant::now(), reading));
         reading
@@ -285,7 +288,7 @@ mod power {
 
     /// Aster is being uninstalled: the maker's limits, when an Aster that was ended could not give them back.
     pub(crate) fn leave(data: &Path) {
-        let Some(board) = board().filter(|board| *board != Board::Programs) else { return };
+        let Some(board) = board().filter(|_| here()) else { return };
         let file = data.join("power-limit.json");
         let Ok(mut note) = read_note(&file, kind(board)) else { return };
         let Some(applied) = note.applied else { return };
@@ -476,6 +479,13 @@ mod power {
     pub(crate) fn start(app: &AppHandle) {
         let Some(board) = board() else { return };
         crate::log::info(&format!("handheld: {board:?}"));
+        if let Board::Msi(model) = board {
+            if model == crate::handheld_msi::Model::Cg3em {
+                crate::handheld_msi::start(app);
+                follow_charger();
+            }
+            return;
+        }
         if board == Board::Programs { return; }
         let Some(state) = app.try_state::<AppState>() else { return };
         let file = state.dir().join("power-limit.json");
@@ -491,6 +501,7 @@ mod power {
     }
 
     pub(crate) fn stop() {
+        crate::handheld_msi::stop();
         if !here() { return; }
         CHANGE.fetch_add(1, Ordering::AcqRel);
         let asked = Instant::now();
@@ -510,12 +521,14 @@ mod power {
     /// Windows gives a program two seconds here: enough for ASUS' device, not for the elevated task. A Legion Go keeps
     /// its limit through the sleep.
     pub(crate) fn sleeping() {
+        crate::handheld_msi::sleep();
         if !matches!(board(), Some(Board::Asus(..))) { return; }
         CHANGE.fetch_add(1, Ordering::AcqRel);
         if let Some(work) = lock().as_mut() { work.give_back("the PC is going to sleep", PATIENCE); }
     }
 
     pub(crate) fn woke() {
+        crate::handheld_msi::wake();
         if here() { resume_later(Duration::from_secs(3), "after a sleep"); }
     }
 
@@ -539,6 +552,7 @@ mod power {
             std::thread::sleep(Duration::from_millis(1500));
             let charger = on_charger();
             if CHARGER.swap(charger, Ordering::AcqRel) == charger { return; }
+            crate::handheld_msi::refresh();
             *last() = None;
             let guard = lock();
             let Some(work) = guard.as_ref() else { return };
@@ -658,10 +672,13 @@ mod tests {
         assert_eq!(board_of(ASUS, "ROG Xbox Ally RC73YA_RC73YA", "", ""), board_of(ASUS, "", ASUS, "RC73YA"));
         assert_eq!(board_of(ASUS, "", ASUS, "RC75XA"), Some(Board::Programs));
         for product in ["83E1", "83L3", "83N6", "83Q2", "83Q3", "83N0", "83N1"] { assert!(matches!(board_of("LENOVO", product, "LENOVO", ""), Some(Board::Lenovo(_))), "{product}"); }
-        for (maker, product) in [("Micro-Star International Co., Ltd.", "Claw 8 AI+ A2VM"), ("AYANEO", "AYANEO 2S"), ("GPD", "G1618-04"),
+        for (maker, product) in [("AYANEO", "AYANEO 2S"), ("GPD", "G1618-04"),
             ("ONE-NETBOOK", "ONEXPLAYER X1 A"), ("AOKZOE", "AOKZOE A1 Pro"), ("ZOTAC", "ZOTAC GAMING ZONE")] {
             assert_eq!(board_of(maker, product, maker, ""), Some(Board::Programs), "{product}");
         }
+        let msi = "Micro-Star International Co., Ltd.";
+        assert_eq!(board_of(msi, "Claw 8 EX AI+ CG3EM", msi, "MS-1T91"), Some(Board::Msi(crate::handheld_msi::Model::Cg3em)));
+        assert_eq!(board_of("Other", "Claw 8 EX AI+ CG3EM", msi, "MS-1T91"), None);
         assert_eq!(board_of("PC Partner Limited", "", "PC Partner Limited", "G0A1W"), Some(Board::Programs));
     }
 

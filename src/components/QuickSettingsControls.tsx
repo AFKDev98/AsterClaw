@@ -23,6 +23,7 @@ import { FilterRibbon } from "./FilterRibbon";
 import { useHints, type Hint } from "./Hints";
 import { SpeakerTestPanel } from "./SpeakerTestPanel";
 import { isPowerControl, usePowerControls } from "../usePowerControls";
+import { useClawControls } from "../useClawControls";
 import { isHandheldControl, useHandheldControls } from "../useHandheldControls";
 import { ScrollingText } from "./ScrollingText";
 import { settingHelpText } from "./SettingsContext";
@@ -38,7 +39,7 @@ type Level = Base & { kind: "level"; value: number; scale?: RadeonScale; set: (v
 type Toggle = Base & { kind: "toggle"; checked: boolean; run: () => void };
 type Action = Base & { kind: "action"; run: () => void };
 type Choice = Base & { kind: "choice"; onOpen?: () => void; value: string; options: readonly PreferenceOption[]; select: (id: string) => void };
-type Control = Level | Toggle | Action | Choice;
+export type Control = Level | Toggle | Action | Choice;
 type Group = "display" | "sound" | "performance" | "amd" | "nvidia";
 export type QuickPage = "speakers" | "system";
 export type QuickDevice = {
@@ -114,6 +115,7 @@ function useOptions({ quick, audio, selectAudio, selectSpatialAudio, setLevel }:
   const savedPins = usePins();
   const power = usePowerControls(isTauri && (details || savedPins.some(isPowerControl)), host);
   const handheld = useHandheldControls(details || savedPins.some(isHandheldControl), openApp);
+  const claw = useClawControls(details || savedPins.some((id) => id.startsWith("handheld:claw:")));
   const radeon = useRadeonControls(details || savedPins.some((id) => id.startsWith("amd:")));
   const nvidia = useNvidiaControls(details || savedPins.some((id) => id.startsWith("nvidia:")));
   const hdr = display.hdr;
@@ -152,6 +154,7 @@ function useOptions({ quick, audio, selectAudio, selectSpatialAudio, setLevel }:
     performance: [
       ...power,
       ...handheld,
+      ...claw,
       { id: "system", label: t("System monitor"), icon: "activity", kind: "action", run: () => openPage("system") },
     ],
     nvidia: nvidia.map((control) => control.toggle

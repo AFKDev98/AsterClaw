@@ -3126,6 +3126,7 @@ fn started(app: &AppHandle, id: &str) -> (bool, Option<Instant>, i64) {
     if !an_app {
         crate::achievement_events::watch(app, id, started_at);
         crate::game_power::follow(app);
+        crate::handheld_msi::game_changed(app);
         crate::lossless_scaling::game_started(app, id);
         // A GOG game's box with only OK, which its fullscreen window can cover (gog_dialog.rs).
         #[cfg(windows)]
@@ -3230,6 +3231,7 @@ fn finish(app: &AppHandle, id: &str, session: &Session, native_exit: Option<Inst
     let what = if an_app { "app closed" } else { "session end" };
     crate::log::info(&format!("{what} {id} after {seconds}s"));
     let _ = app.emit("game-stopped", Stopped { id: id.to_string(), seconds });
+    if !an_app { crate::handheld_msi::game_changed(app); }
     // E92: RPCS3 makes its trophy folder on its first run; the first game after that links it.
     if !an_app { crate::achievement_links::auto_link_rpcs3(app.clone()); }
     // A game Aster started and saw end only by its processes going away leaves the desktop in
@@ -3569,6 +3571,7 @@ fn forget_detected(app: &AppHandle, id: &str) {
         GAME_CLOSE_PROCESSES.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
         GAME_AUDIO_PROCESSES.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
     }
+    crate::handheld_msi::game_changed(app);
     crate::log::info(&format!("session forgotten {id}: hidden"));
     let _ = app.emit("game-stopped", Stopped { id: id.to_string(), seconds: 0 });
 }

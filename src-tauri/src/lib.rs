@@ -265,6 +265,7 @@ mod power_settings;
 mod free_space;
 mod game_power;
 mod handheld;
+mod handheld_msi;
 #[cfg(windows)]
 mod handheld_asus;
 #[cfg(windows)]
@@ -4520,6 +4521,7 @@ pub fn run() {
             power_settings::power_settings_set_boost,
             power_settings::power_settings_set_profile,
             handheld::handheld_status,
+            handheld_msi::claw_control,
             handheld::handheld_set_limit,
             handheld::handheld_set_charge,
             amd_controls::amd_controls_status,

@@ -35,6 +35,7 @@ Parts of Aster come from [Playhub](https://github.com/LoZazaMastro/Playhub) and 
 - A ROM shows the title its own market knows it by, as [RomMeta](https://github.com/divanikus/rom-meta) by divanikus (MIT) keeps regional titles with their releases. No RomMeta code is included.
 - GOG achievements read without GOG Galaxy ask for the game's token and the player's language the way [Comet](https://github.com/imLinguin/comet) by imLinguin and contributors (Apache-2.0) does. No Comet code is included.
 - Battle.net installs and updates are followed through the Agent's own product.db, read with the field layout of the [Lutris](https://github.com/lutris/lutris) Battle.net reader by the Lutris team (GPL-3.0-or-later). Aster only reads the file; Battle.net does the downloading.
+- The MSI Claw 8 EX power and fan protocol is adapted from [ClawConfigurator](https://github.com/Stev3FrencH/ClawConfigurator) by Stev3FrencH ([MIT](src-tauri/resources/Claw/ClawConfigurator-LICENSE.txt)). Aster queries [Intel IGCL](https://intel.github.io/drivers.gpu.control-library/Control/api.html) through the installed driver. No Intel binaries or headers are bundled.
 - The power limit of a handheld PC goes through the interface its maker left on it, with the ids and ranges found by [G-Helper](https://github.com/seerge/g-helper) by seerge, [Panel de Control](https://github.com/Hooandee/panel-de-control) by Hooandee and [Lenovo Legion Toolkit](https://github.com/LenovoLegionToolkit-Team/LenovoLegionToolkit) by its team (all GPL-3.0). Written again for Aster.
 
 ## Libraries

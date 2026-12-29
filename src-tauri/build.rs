@@ -5,10 +5,11 @@ fn claw() {
     println!("cargo:rerun-if-changed=claw");
     let compiler = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
         .join(r"Microsoft.NET\Framework64\v4.0.30319\csc.exe");
+    // Framework csc drops the directory from forward-slash source paths (CS1504).
     let status = std::process::Command::new(compiler)
         .args(["/nologo", "/platform:x64", "/optimize+", "/r:System.Management.dll",
-            "/r:System.Web.Extensions.dll", "/out:resources/Claw/AsterClaw.exe",
-            "claw/Bridge.cs", "claw/Firmware.cs", "claw/Intel.cs"])
+            "/r:System.Web.Extensions.dll", r"/out:resources\Claw\AsterClaw.exe",
+            r"claw\Bridge.cs", r"claw\Firmware.cs", r"claw\Intel.cs"])
         .status().expect("Windows .NET Framework compiler");
     assert!(status.success(), "AsterClaw failed to compile");
 }

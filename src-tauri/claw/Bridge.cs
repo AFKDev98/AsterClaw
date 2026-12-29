@@ -46,14 +46,21 @@ internal static class Bridge
         }
     }
 
+    // ProcessName omits the extension. The ClawTweaks helper can start at
+    // sign-in even when neither its QAM nor the Game Bar is visible.
+    internal static bool IsWriter(string name)
+    {
+        return string.Equals(name, "XboxGamingBarHelper", StringComparison.OrdinalIgnoreCase)
+            || Writers.Any(s => name.StartsWith(s, StringComparison.OrdinalIgnoreCase));
+    }
+
     static bool Busy()
     {
         bool busy = false;
         foreach (var process in Process.GetProcesses()) {
             using (process) {
                 try {
-                    string name = process.ProcessName;
-                    if (Writers.Any(s => name.StartsWith(s, StringComparison.OrdinalIgnoreCase))) busy = true;
+                    if (IsWriter(process.ProcessName)) busy = true;
                 } catch (InvalidOperationException) { /* already exited */ }
             }
         }

@@ -180,6 +180,12 @@ internal static class ClawTests
         Check(!Bridge.Model("Other", ex, maker, "MS-1T91"), "vendor");
         Check(!Bridge.Model(maker, "Claw 8 AI+ A2VM", maker, "MS-1T91"), "A2VM");
         Check(!Bridge.Model(maker, "Claw A1M", maker, "MS-1T91"), "A1M");
+        Check(Bridge.IsWriter("XboxGamingBarHelper"), "ClawTweaks logon helper without QAM");
+        Check(Bridge.IsWriter("xboxgamingbarhelper"), "case-insensitive helper name");
+        Check(Bridge.IsWriter("ClawConfigurator.Helper"), "existing prefix guard");
+        Check(!Bridge.IsWriter("GameBar") && !Bridge.IsWriter("GameBarFTServer")
+            && !Bridge.IsWriter("XboxGameBarWidgets"), "Windows Game Bar alone is not a writer");
+        Check(!Bridge.IsWriter("AsterClaw"), "do not block the Aster bridge itself");
         Power();
         Fans();
         ObservedCg3em();

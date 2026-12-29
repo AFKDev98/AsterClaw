@@ -92,6 +92,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "mt.exe failed ($LASTEXITCODE)." }
           & $exe handheld
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $exe performance_overlay
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $exe system_monitor::energy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build Tauri MSI
         run: npm run tauri build -- --bundles msi
       - name: Package and verify Aster Setup

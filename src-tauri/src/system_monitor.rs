@@ -146,16 +146,19 @@ impl VideoMemory {
 }
 
 /// How busy the PC is, for the performance overlay. Memory in bytes: used, and how much there is.
+/// Package power is in watts when Windows' Energy Metering Interface exposes it: `None` if no meter exists,
+/// `Some(None)` before the first interval completes, `Some(Some(watts))` once measured.
 #[derive(Clone, Default)]
 pub(crate) struct Load {
     pub(crate) cpu: Option<f32>, pub(crate) gpu: Option<f32>,
     pub(crate) memory: Option<(u64, u64)>, pub(crate) video: Option<(u64, u64)>,
+    pub(crate) power: Option<Option<f32>>,
 }
 #[cfg(windows)]
-pub(crate) struct LoadMeter { system: System, counters: Option<performance::Counters>, measured: bool }
+pub(crate) struct LoadMeter { system: System, counters: Option<performance::Counters>, power: Option<energy::PackagePower>, measured: bool }
 #[cfg(windows)]
 impl LoadMeter {
-    pub(crate) fn new() -> Self { Self { system: System::new(), counters: performance::Counters::open_card(), measured: false } }
+    pub(crate) fn new() -> Self { Self { system: System::new(), counters: performance::Counters::open_card(), power: energy::PackagePower::open(), measured: false } }
     /// Not more than about once a second: both loads are what happened since the last time.
     pub(crate) fn read(&mut self) -> Load {
         self.system.refresh_cpu_usage();
@@ -163,11 +166,13 @@ impl LoadMeter {
         let gpu = self.counters.as_mut().and_then(|counters| counters.sample().0);
         let card = crate::gpu_sensors::main_card(|luid| self.counters.as_ref()?.gpu_memory(luid));
         let first = !std::mem::replace(&mut self.measured, true);
+        let power = self.power.as_mut().map(|meter| (!first).then(|| meter.sample()).flatten());
         Load {
             cpu: (!first).then(|| self.system.global_cpu_usage().clamp(0.0, 100.0)),
             gpu: gpu.map(|gpu| gpu.clamp(0.0, 100.0) as f32),
             memory: Some((self.system.used_memory(), self.system.total_memory())).filter(|(_, total)| *total > 0),
             video: card.and_then(|card| Some((card.memory_used?.min(card.memory_total), card.memory_total))),
+            power,
         }
     }
 }
@@ -460,6 +465,224 @@ mod performance {
             *engines.entry(engine.into()).or_default() += usage;
         }
         engines.into_values().reduce(f64::max).map(|usage| usage.clamp(0.0, 100.0))
+    }
+}
+
+/// Package power (current TDP) via Windows' Energy Metering Interface (EMI), e.g. RAPL_Package0_PKG.
+/// Standard user-mode read access; requires no administrator rights and no third-party kernel driver.
+#[cfg(windows)]
+mod energy {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::ptr::{null, null_mut};
+    use windows_sys::core::GUID;
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_Get_Device_Interface_List_SizeW, CM_Get_Device_Interface_ListW,
+    };
+    use windows_sys::Win32::Foundation::{GENERIC_READ, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+
+    // GUID_DEVICE_ENERGY_METER {45BD8344-7ED6-49CF-A440-C276C933B053}
+    const METER: GUID = GUID {
+        data1: 0x45BD_8344,
+        data2: 0x7ED6,
+        data3: 0x49CF,
+        data4: [0xA4, 0x40, 0xC2, 0x76, 0xC9, 0x33, 0xB0, 0x53],
+    };
+    const GET_VERSION: u32 = 0x0022_4000;
+    const GET_METADATA_SIZE: u32 = 0x0022_4004;
+    const GET_METADATA: u32 = 0x0022_4008;
+    const GET_MEASUREMENT: u32 = 0x0022_400C;
+    const PICOWATT_HOURS: u32 = 0;
+    const MAX_CHANNELS: usize = 64;
+    /// Five minutes in 100 ns ticks: anything longer is a sleep or counter reset, not a live reading.
+    const MAX_SPAN: u64 = 300 * 10_000_000;
+
+    pub(super) struct PackagePower {
+        device: OwnedHandle,
+        channels: usize,
+        channel: usize,
+        last: Option<(u64, u64)>,
+    }
+
+    fn ioctl(device: &OwnedHandle, code: u32, out: &mut [u8]) -> Option<usize> {
+        let mut returned = 0u32;
+        let ok = unsafe {
+            DeviceIoControl(
+                device.as_raw_handle(),
+                code,
+                null(),
+                0,
+                out.as_mut_ptr().cast(),
+                out.len() as u32,
+                &mut returned,
+                null_mut(),
+            )
+        };
+        (ok != 0).then_some(returned as usize)
+    }
+
+    fn interface_paths() -> Vec<Vec<u16>> {
+        let mut size = 0u32;
+        if unsafe { CM_Get_Device_Interface_List_SizeW(&mut size, &METER, null(), 0) } != 0
+            || !(2..=65_536).contains(&size)
+        {
+            return Vec::new();
+        }
+        let mut raw = vec![0u16; size as usize];
+        if unsafe { CM_Get_Device_Interface_ListW(&METER, null(), raw.as_mut_ptr(), size, 0) } != 0 {
+            return Vec::new();
+        }
+        raw.split(|&unit| unit == 0)
+            .take_while(|entry| !entry.is_empty())
+            .take(16)
+            .map(|entry| entry.iter().copied().chain(std::iter::once(0)).collect())
+            .collect()
+    }
+
+    /// Parses EMI_METADATA_V2 and picks the best package-level power channel (e.g. RAPL_Package0_PKG).
+    /// Returns `(channel_index, total_channels, priority)` where higher priority is preferred.
+    fn parse_v2(meta: &[u8]) -> Option<(usize, usize, u8)> {
+        // HardwareOEM[16] (32 B) + HardwareModel[16] (32 B) + HardwareRevision (2 B) + ChannelCount (2 B)
+        if meta.len() < 68 { return None; }
+        let count = u16::from_le_bytes([meta[66], meta[67]]) as usize;
+        if count == 0 || count > MAX_CHANNELS { return None; }
+        let mut pos = 68usize;
+        let mut best: Option<(usize, u8)> = None;
+        for index in 0..count {
+            if pos + 6 > meta.len() { return None; }
+            let unit = u32::from_le_bytes([meta[pos], meta[pos + 1], meta[pos + 2], meta[pos + 3]]);
+            let name_bytes = u16::from_le_bytes([meta[pos + 4], meta[pos + 5]]) as usize;
+            pos += 6;
+            if name_bytes == 0 || name_bytes % 2 != 0 || pos + name_bytes > meta.len() { return None; }
+            let name_slice = &meta[pos..pos + name_bytes];
+            pos += name_bytes;
+            if unit != PICOWATT_HOURS { continue; }
+            let units: Vec<u16> = name_slice.chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .take_while(|&u| u != 0)
+                .collect();
+            let name = String::from_utf16_lossy(&units).trim().to_ascii_uppercase();
+            let rank = if name.ends_with("_PKG") || (name.contains("PACKAGE") && name.contains("PKG")) { 3 }
+                else if (name.contains("PKG") || name.contains("PACKAGE") || name.contains("SOC") || name.contains("APU"))
+                    && !name.contains("DRAM") && !name.contains("PP0") && !name.contains("PP1") { 2 }
+                else if count == 1 { 1 }
+                else { 0 };
+            if rank > 0 && best.is_none_or(|(_, top)| rank > top) {
+                best = Some((index, rank));
+            }
+        }
+        best.map(|(channel, rank)| (channel, count, rank))
+    }
+
+    /// Converts consecutive `(AbsoluteEnergy [pWh], AbsoluteTime [100ns])` samples into Watts.
+    fn watts(previous: (u64, u64), current: (u64, u64)) -> Option<f32> {
+        let de = current.0.wrapping_sub(previous.0);
+        let dt = current.1.wrapping_sub(previous.1);
+        if dt == 0 || dt > MAX_SPAN { return None; }
+        // 1 pWh = 3.6e-9 J, 1 tick = 1e-7 s => W = (dE * 3.6e-9) / (dT * 1e-7) = dE * 0.036 / dT.
+        let value = (de as f64) * 0.036 / (dt as f64);
+        (value.is_finite() && (0.0..=500.0).contains(&value)).then_some(value as f32)
+    }
+
+    impl PackagePower {
+        pub(super) fn open() -> Option<Self> {
+            let mut chosen: Option<(Self, u8)> = None;
+            for path in interface_paths() {
+                let handle = unsafe {
+                    CreateFileW(
+                        path.as_ptr(),
+                        GENERIC_READ,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        null(),
+                        OPEN_EXISTING,
+                        0,
+                        null_mut(),
+                    )
+                };
+                if handle == INVALID_HANDLE_VALUE { continue; }
+                let device = unsafe { OwnedHandle::from_raw_handle(handle) };
+                let mut ver_buf = [0u8; 4];
+                if ioctl(&device, GET_VERSION, &mut ver_buf).is_none_or(|n| n < 2) { continue; }
+                let version = u16::from_le_bytes([ver_buf[0], ver_buf[1]]);
+                let mut size_buf = [0u8; 4];
+                if ioctl(&device, GET_METADATA_SIZE, &mut size_buf).is_none_or(|n| n < 4) { continue; }
+                let meta_size = u32::from_le_bytes(size_buf) as usize;
+                if meta_size == 0 || meta_size > 65_536 { continue; }
+                let mut meta = vec![0u8; meta_size];
+                let Some(read) = ioctl(&device, GET_METADATA, &mut meta) else { continue };
+                let meta = &meta[..read];
+                let found = match version {
+                    2 => parse_v2(meta),
+                    1 if meta.len() >= 4 && u32::from_le_bytes([meta[0], meta[1], meta[2], meta[3]]) == PICOWATT_HOURS => {
+                        Some((0, 1, 1))
+                    }
+                    _ => None,
+                };
+                let Some((channel, channels, rank)) = found else { continue };
+                if chosen.as_ref().is_none_or(|(_, top)| rank > *top) {
+                    let mut meter = Self { device, channels, channel, last: None };
+                    meter.last = meter.raw();
+                    chosen = Some((meter, rank));
+                }
+            }
+            chosen.map(|(meter, _)| meter)
+        }
+
+        fn raw(&self) -> Option<(u64, u64)> {
+            let mut buf = vec![0u8; self.channels * 16];
+            let read = ioctl(&self.device, GET_MEASUREMENT, &mut buf)?;
+            let off = self.channel * 16;
+            if off + 16 > read { return None; }
+            let energy = u64::from_le_bytes(buf[off..off + 8].try_into().ok()?);
+            let time = u64::from_le_bytes(buf[off + 8..off + 16].try_into().ok()?);
+            Some((energy, time))
+        }
+
+        pub(super) fn sample(&mut self) -> Option<f32> {
+            let now = self.raw()?;
+            let previous = self.last.replace(now)?;
+            watts(previous, now)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn channel_v2(unit: u32, name: &str) -> Vec<u8> {
+            let utf16: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+            let name_bytes = (utf16.len() * 2) as u16;
+            let mut out = Vec::with_capacity(6 + name_bytes as usize);
+            out.extend_from_slice(&unit.to_le_bytes());
+            out.extend_from_slice(&name_bytes.to_le_bytes());
+            for unit in utf16 { out.extend_from_slice(&unit.to_le_bytes()); }
+            out
+        }
+
+        #[test]
+        fn emi_v2_selects_package_power_channel() {
+            let mut meta = vec![0u8; 68];
+            meta[64..66].copy_from_slice(&1u16.to_le_bytes());
+            meta[66..68].copy_from_slice(&4u16.to_le_bytes());
+            for name in ["RAPL_Package0_DRAM", "RAPL_Package0_PP0", "RAPL_Package0_PKG", "RAPL_Package0_PP1"] {
+                meta.extend_from_slice(&channel_v2(PICOWATT_HOURS, name));
+            }
+            assert_eq!(parse_v2(&meta), Some((2, 4, 3)));
+            assert_eq!(parse_v2(&meta[..40]), None);
+            assert_eq!(parse_v2(&meta[..100]), None);
+        }
+
+        #[test]
+        fn emi_picowatt_hours_convert_to_watts() {
+            // 15.0 W over 1.0 s (10_000_000 ticks of 100 ns) = 4_166_666_667 pWh
+            let w = watts((1_000, 50_000_000), (1_000 + 4_166_666_667, 60_000_000)).unwrap();
+            assert!((w - 15.0).abs() < 0.01, "{w}");
+            assert_eq!(watts((100, 50), (200, 50)), None);
+            assert_eq!(watts((100, 0), (200, MAX_SPAN + 1)), None);
+        }
     }
 }
 

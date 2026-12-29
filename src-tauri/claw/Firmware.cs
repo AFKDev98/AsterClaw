@@ -65,11 +65,29 @@ internal sealed class Firmware
         return reply;
     }
 
+    static bool ValidPowerWatts(int[] values)
+    {
+        return values.Length == 3 && values[1] >= 8 && values[1] <= 35 && values[2] >= values[1] + 2 && values[2] <= 45;
+    }
+
+    static bool DormantZeroPower(int[] values)
+    {
+        return values.Length == 3 && (values[0] == 1 || values[0] == 2) && values[1] == 0 && values[2] == 0;
+    }
+
+    static bool Matches(bool fans, int[] actual, int[] target)
+    {
+        if (actual == null || !Valid(fans, actual)) return false;
+        if (!fans && target[0] != 6 && (DormantZeroPower(actual) || DormantZeroPower(target)))
+            return actual[0] == target[0];
+        return actual.SequenceEqual(target);
+    }
+
     internal static bool Valid(bool fans, int[] values)
     {
         if (values == null) return false;
         if (!fans) return values.Length == 3 && (values[0] == 1 || values[0] == 2 || values[0] == 6)
-            && values[1] >= 8 && values[1] <= 35 && values[2] >= values[1] + 2 && values[2] <= 45;
+            && (ValidPowerWatts(values) || DormantZeroPower(values));
         if (values.Length != 15 || (values[0] != 0 && values[0] != 1)) return false;
         for (int i = 1; i <= 14; i++) {
             // CG3EM can report 0 at idle in its inactive tables. Never enable that in Custom.
@@ -124,6 +142,7 @@ internal sealed class Firmware
             for (int i = 0; i < 7; ++i) table[i + 1] = (byte)values[start + i];
             Call("Set_Fan", table);
         } else {
+            if (!ValidPowerWatts(values)) throw new InvalidDataException("invalid");
             var watts = Packet(1);
             watts[1] = (byte)values[1];
             watts[2] = (byte)values[2];
@@ -142,11 +161,32 @@ internal sealed class Firmware
         foreach (int part in order) {
             int offset = part == 0 ? 0 : fans ? 1 + (part - 1) * 7 : 1;
             int count = part == 0 ? 1 : fans ? 7 : 2;
+            if (!fans && part == 1 && DormantZeroPower(target)) continue;
             if (before.Skip(offset).Take(count).SequenceEqual(target.Skip(offset).Take(count))) continue;
             if (!Read(fans).SequenceEqual(pending)) throw new InvalidDataException("stale");
             Array.Copy(target, offset, pending, offset, count);
             Set(fans, part, target);
-            if (!Read(fans).SequenceEqual(pending)) throw new InvalidDataException("readback");
+            var after = Read(fans);
+            if (!fans && target[0] != 6 && after.Length == 3 && after[0] == target[0] && DormantZeroPower(after)) {
+                Array.Copy(after, pending, 3);
+                break;
+            }
+            if (!fans && part == 1 && target[0] == 6 && DormantZeroPower(before) && after.SequenceEqual(before)) {
+                // Firmware hides or defers SlaveBattery reads while in AI Engine / Endurance.
+                Array.Copy(before, pending, 3);
+                Set(false, 0, target);
+                var manual = Read(false);
+                if (manual.Length != 3 || manual[0] != 6) throw new InvalidDataException("readback");
+                Array.Copy(manual, pending, 3);
+                if (!manual.SequenceEqual(target)) {
+                    Set(false, 1, target);
+                    after = Read(false);
+                    if (!after.SequenceEqual(target)) throw new InvalidDataException("readback");
+                    Array.Copy(after, pending, 3);
+                }
+                break;
+            }
+            if (!after.SequenceEqual(pending)) throw new InvalidDataException("readback");
         }
     }
 
@@ -164,16 +204,18 @@ internal sealed class Firmware
             try {
                 var now = Read(fans);
                 // Only reverse steps still identifiable as ours, including a failed last Set.
-                if (now.Select((v, i) => v == before[i] || v == pending[i]).All(v => v) && Valid(fans, now)) {
+                bool ours = now.Select((v, i) => v == before[i] || v == pending[i]).All(v => v);
+                bool unappliedManual = !fans && before[0] != 6 && now.Length == 3 && now[0] == 6 && now[1] == 0 && now[2] == 0;
+                if (ours && (Valid(fans, now) || unappliedManual)) {
                     Commit(fans, now, before, (int[])now.Clone());
-                    if (Read(fans).SequenceEqual(before)) error = "reverted";
+                    if (Matches(fans, Read(fans), before)) error = "reverted";
                 }
             } catch (Exception) { /* Report the partial state below. */ }
         }
         var state = Snapshot(true);
         var actual = fans ? state.fans : state.power;
         if (error != null) state.error = error;
-        else if (actual == null || !actual.SequenceEqual(target)) state.error = "readback";
+        else if (!Matches(fans, actual, target)) state.error = "readback";
         return state;
     }
 }

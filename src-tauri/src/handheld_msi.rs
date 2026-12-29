@@ -36,9 +36,18 @@ pub(crate) struct Request {
     executable: Option<String>,
 }
 
+fn valid_power_watts(data: &[u8]) -> bool {
+    matches!(data, [_, 8..=35, 10..=45]) && data[2] >= data[1] + 2
+}
+
+fn dormant_zero_power(data: &[u8]) -> bool {
+    matches!(data, [1 | 2, 0, 0])
+}
+
 fn valid(group: Group, data: &[u8]) -> bool {
     match group {
-        Group::Power => matches!(data, [1 | 2 | 6, 8..=35, 10..=45]) && data[2] >= data[1] + 2,
+        Group::Power => matches!(data.first(), Some(1 | 2 | 6))
+            && (valid_power_watts(data) || dormant_zero_power(data)),
         Group::Fans => data.len() == 15 && data[0] <= 1 && data[1..].chunks_exact(7).all(|curve| {
             (data[0] == 0 || curve[0] > 0) && curve[1] > 0
                 && curve[6] <= 100 && curve.windows(2).all(|pair| pair[0] <= pair[1])
@@ -46,6 +55,14 @@ fn valid(group: Group, data: &[u8]) -> bool {
         }),
         Group::Intel => matches!(data, [0..=3]),
     }
+}
+
+fn power_reached(group: Group, actual: &[u8], target: &[u8]) -> bool {
+    actual == target
+        || (group == Group::Power && matches!(target.first(), Some(1 | 2))
+            && actual.first() == target.first()
+            && (dormant_zero_power(actual) || dormant_zero_power(target))
+            && valid(group, actual))
 }
 
 #[tauri::command]
@@ -382,6 +399,7 @@ mod win {
             }
             records.insert(k.clone(), Applied { before: original, written: target.clone(), game: r.game.clone() });
             book.save(app)?;
+            let mut committed = target.clone();
             if now != target {
                 let write = transact(group, exe, Some((&now, &target)));
                 // A failed SET can also mean the driver kept the old value.
@@ -397,7 +415,7 @@ mod win {
                 }
                 state = write?;
                 let actual = reading(&state, group);
-                if actual.as_ref() != Some(&target) {
+                if !actual.as_deref().is_some_and(|a| power_reached(group, a, &target)) {
                     if actual.as_ref() == Some(&now) { previous.save(app)?; }
                     return Err(match state["error"].as_str() {
                         Some("reverted") => "reverted",
@@ -405,10 +423,16 @@ mod win {
                         _ => "partial",
                     });
                 }
+                if let Some(actual) = actual {
+                    committed = actual;
+                    if let Some(entry) = (if session { &mut book.sessions } else { &mut book.originals }).get_mut(&k) {
+                        entry.written = committed.clone();
+                    }
+                }
             }
             if let Some(id) = r.game {
                 let profile = book.profiles.entry(id).or_default();
-                if r.restore { profile.remove(&k); } else { profile.insert(k.clone(), target); }
+                if r.restore { profile.remove(&k); } else { profile.insert(k.clone(), committed); }
             }
             if r.restore {
                 if session { book.sessions.remove(&k); } else { book.originals.remove(&k); }
@@ -451,9 +475,13 @@ mod win {
             if now != target {
                 let after = transact(group, "", Some((&now, &target)))?;
                 let actual = reading(&after, group);
-                if actual.as_ref() != Some(&target) {
+                if !actual.as_deref().is_some_and(|a| power_reached(group, a, &target)) {
                     if actual.as_ref() == Some(&now) { previous.save(app)?; }
                     return Err("partial");
+                }
+                if let Some(actual) = actual.filter(|_| next.is_some()) {
+                    if let Some(entry) = book.sessions.get_mut(&k) { entry.written = actual; }
+                    book.save(app)?;
                 }
             }
             if next.is_none() {
@@ -546,7 +574,13 @@ mod tests {
     #[test]
     fn invalid_or_truncated_requests_are_rejected() {
         assert!(valid(Group::Power, &[6, 35, 45]));
-        for p in [[6, 35, 36], [0, 8, 10], [6, 7, 45], [6, 36, 45], [1, 20, 46]] {
+        assert!(valid(Group::Power, &[1, 0, 0]));
+        assert!(valid(Group::Power, &[2, 0, 0]));
+        assert!(power_reached(Group::Power, &[1, 0, 0], &[1, 14, 16]));
+        assert!(power_reached(Group::Power, &[1, 14, 16], &[1, 0, 0]));
+        assert!(!power_reached(Group::Power, &[2, 0, 0], &[1, 0, 0]));
+        assert!(!power_reached(Group::Power, &[6, 8, 10], &[6, 14, 16]));
+        for p in [[6, 0, 0], [6, 35, 36], [0, 8, 10], [0, 0, 0], [1, 0, 10], [2, 8, 0], [6, 7, 45], [6, 36, 45], [1, 20, 46]] {
             assert!(!valid(Group::Power, &p));
         }
         assert!(!valid(Group::Fans, &[0; 15]));

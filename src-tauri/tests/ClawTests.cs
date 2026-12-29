@@ -10,7 +10,7 @@ internal sealed class FakeAcpi : IAcpi
     internal byte[][] curves = { new byte[32], new byte[32] };
     internal List<string> writes = new List<string>();
     internal string fail, ignore;
-    internal bool badSize, missingFans;
+    internal bool badSize, missingFans, zeroOnAuto, maskWattsOutsideManual;
     internal bool zeroWhileCustom;
 
     public FakeAcpi()
@@ -48,10 +48,20 @@ internal sealed class FakeAcpi : IAcpi
             if ((key == "Fan1" || key == "Fan2") && input[1] == 0 && (flag[1] & 128) != 0)
                 zeroWhileCustom = true;
             if (fail == key) throw new IOException();
-            if (ignore != key) input.CopyTo(register, 0);
+            if (ignore != key) {
+                input.CopyTo(register, 0);
+                if (key == "AP0" && zeroOnAuto && (input[3] & 15) != 6) {
+                    watts[1] = 0;
+                    watts[2] = 0;
+                }
+            }
         } else {
             if (input.Skip(1).Any(b => b != 0)) throw new Exception("non-zero request");
             Array.Copy(register, response, response.Length);
+            if (key == "SlaveBattery1" && maskWattsOutsideManual && (mode[3] & 15) != 6) {
+                response[1] = 0;
+                response[2] = 0;
+            }
         }
         response[0] = 1;
         return response;
@@ -169,6 +179,47 @@ internal static class ClawTests
         Check(ec.Apply(true, custom, auto).fans.SequenceEqual(auto), "restore both captured tables");
         Check(fake.writes.SequenceEqual(new[] { "AP1", "Fan1", "Fan2" }) && !fake.zeroWhileCustom,
             "confirm firmware control before restoring zeros");
+
+        // AI Engine / Endurance reporting dormant 0/0 W
+        var aiZero = new FakeAcpi();
+        aiZero.mode[3] = 0xc1;
+        aiZero.watts[1] = 0;
+        aiZero.watts[2] = 0;
+        aiZero.zeroOnAuto = true;
+        var ecZero = new Firmware(aiZero);
+        var zeroRead = ecZero.Snapshot(true).power;
+        Check(zeroRead.SequenceEqual(new[] { 1, 0, 0 }) && Firmware.Valid(false, zeroRead), "AI Engine 0/0 valid");
+        Check(Firmware.Valid(false, new[] { 2, 0, 0 }) && !Firmware.Valid(false, new[] { 6, 0, 0 }), "0/0 rejected in Manual");
+        Reject(() => ecZero.Apply(false, zeroRead, new[] { 6, 0, 0 }));
+        Check(ecZero.Apply(false, zeroRead, new[] { 2, 0, 0 }).power.SequenceEqual(new[] { 2, 0, 0 }), "AI Engine 0/0 -> Endurance 0/0");
+        Check(aiZero.writes.SequenceEqual(new[] { "AP0" }), "mode switch does not write 0/0 to SlaveBattery");
+        aiZero.writes.Clear();
+        var toManual = ecZero.Apply(false, new[] { 2, 0, 0 }, new[] { 6, 14, 16 });
+        Check(toManual.error == null && toManual.power.SequenceEqual(new[] { 6, 14, 16 }), "0/0 -> Manual 14/16");
+        Check(aiZero.writes.SequenceEqual(new[] { "SlaveBattery1", "AP0" }), "stage watts before Manual");
+        aiZero.writes.Clear();
+        var backToAi = ecZero.Apply(false, new[] { 6, 14, 16 }, new[] { 1, 14, 16 });
+        Check(backToAi.error == null && backToAi.power.SequenceEqual(new[] { 1, 0, 0 }), "Manual -> AI Engine zeroed by firmware");
+        Check(aiZero.writes.SequenceEqual(new[] { "AP0" }), "entering AI Engine writes only AP0");
+
+        // Firmware that hides SlaveBattery reads as 0/0 while outside Manual
+        var masked = new FakeAcpi();
+        masked.mode[3] = 0xc1;
+        masked.watts[1] = 0;
+        masked.watts[2] = 0;
+        masked.maskWattsOutsideManual = true;
+        var ecMasked = new Firmware(masked);
+        var maskedManual = ecMasked.Apply(false, new[] { 1, 0, 0 }, new[] { 6, 18, 20 });
+        Check(maskedManual.error == null && maskedManual.power.SequenceEqual(new[] { 6, 18, 20 }), "masked 0/0 -> Manual");
+        var maskedBack = ecMasked.Apply(false, new[] { 6, 18, 20 }, new[] { 1, 0, 0 });
+        Check(maskedBack.error == null && maskedBack.power.SequenceEqual(new[] { 1, 0, 0 }), "masked Manual -> AI Engine restore");
+        var maskedAuto = ecMasked.Apply(false, new[] { 1, 0, 0 }, new[] { 1, 14, 16 });
+        Check(maskedAuto.error == null && maskedAuto.power.SequenceEqual(new[] { 1, 0, 0 }), "masked AI Engine profile stays 0/0");
+        masked.ignore = "SlaveBattery1";
+        masked.watts[1] = 0;
+        masked.watts[2] = 0;
+        var maskedFail = ecMasked.Apply(false, new[] { 1, 0, 0 }, new[] { 6, 18, 20 });
+        Check(maskedFail.error == "reverted" && maskedFail.power.SequenceEqual(new[] { 1, 0, 0 }), "masked failure reverts to AI Engine");
     }
 
     static void ButtonAndIntel()

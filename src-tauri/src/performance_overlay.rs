@@ -357,10 +357,18 @@ fn parts(level: Level, numbers: &Numbers, language: &str) -> Vec<String> {
     if level == Level::Graph { return parts; }
     let percent = |name: &str, value: Option<f32>| format!("{name} {}", or_nothing(value.map(|value| format!("{value:.0}%"))));
     parts.extend([percent("CPU", numbers.load.cpu), percent("GPU", numbers.load.gpu)]);
-    if level == Level::Usage { return parts; }
+    let tdp = numbers.load.power.map(|watts| format!("TDP  {}", or_nothing(watts.map(|watts| {
+        let text = if watts < 99.95 { format!("{watts:.1}") } else { format!("{watts:.0}") };
+        format!("{} W", written(text))
+    }))));
+    if level == Level::Usage {
+        if let Some(tdp) = tdp { parts.push(tdp); }
+        return parts;
+    }
     let size = |bytes: u64| written(format!("{:.1}", bytes as f64 / (1u64 << 30) as f64));
     let bytes = |name: &str, used: Option<(u64, u64)>| format!("{name}{}", or_nothing(used.map(|(used, total)| format!("{} / {} GB", size(used), size(total)))));
     parts.extend([bytes("RAM  ", numbers.load.memory), bytes("VRAM ", numbers.load.video)]);
+    if let Some(tdp) = tdp { parts.push(tdp); }
     parts
 }
 
@@ -399,7 +407,7 @@ mod tests {
 
     #[test]
     fn every_level_says_what_it_says_in_playhub() {
-        let load = Load { cpu: Some(34.4), gpu: Some(87.0), memory: Some((13_314_398_618, 34_359_738_368)), video: None };
+        let load = Load { cpu: Some(34.4), gpu: Some(87.0), memory: Some((13_314_398_618, 34_359_738_368)), video: None, power: None };
         let numbers = Numbers { fps: Some(60.0), load };
         let text = |level, language| parts(level, &numbers, language).join("|");
         assert_eq!(text(Level::Fps, "it"), "60|FPS");
@@ -409,11 +417,19 @@ mod tests {
         assert!(text(Level::Full, "en").contains("16.7 ms") && text(Level::Full, "es-419").contains("12.4 /") && text(Level::Full, "es").contains("16,7"));
         assert_eq!(parts(Level::Graph, &Numbers::default(), "en"), ["—", "FPS", "— ms"]);
         assert_eq!(parts(Level::Fps, &Numbers { fps: Some(7.52), ..Numbers::default() }, "it")[0], "7,5");
+        let warming = Numbers { fps: Some(60.0), load: Load { power: Some(None), ..numbers.load.clone() } };
+        assert_eq!(parts(Level::Usage, &warming, "it").last().map(String::as_str), Some("TDP  —"));
+        let with_tdp = Numbers { fps: Some(60.0), load: Load { power: Some(Some(14.6)), ..numbers.load.clone() } };
+        assert_eq!(parts(Level::Usage, &with_tdp, "it").join("|"), "60|FPS|16,7 ms|CPU 34%|GPU 87%|TDP  14,6 W");
+        assert_eq!(parts(Level::Full, &with_tdp, "it").join("|"), "60|FPS|16,7 ms|CPU 34%|GPU 87%|RAM  12,4 / 32,0 GB|VRAM —|TDP  14,6 W");
+        assert!(parts(Level::Full, &with_tdp, "en").last().is_some_and(|line| line == "TDP  14.6 W"));
+        let high_tdp = Numbers { fps: Some(60.0), load: Load { power: Some(Some(105.4)), ..numbers.load.clone() } };
+        assert!(parts(Level::Full, &high_tdp, "it").last().is_some_and(|line| line == "TDP  105 W"));
     }
 
     #[test]
     fn the_overlay_fits_where_the_library_draws_it() {
-        let load = Load { cpu: Some(100.0), gpu: Some(100.0), memory: Some((137_438_953_472, 137_438_953_472)), video: Some((34_359_738_368, 34_359_738_368)) };
+        let load = Load { cpu: Some(100.0), gpu: Some(100.0), memory: Some((137_438_953_472, 137_438_953_472)), video: Some((34_359_738_368, 34_359_738_368)), power: Some(Some(35.0)) };
         let numbers = Numbers { fps: Some(4999.0), load };
         for frame in [0, 480, 720, 1080, 1440, 2160, 4320] {
             for level in [Level::Fps, Level::Graph, Level::Usage, Level::Full] {

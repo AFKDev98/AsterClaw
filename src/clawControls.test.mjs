@@ -6,15 +6,23 @@ import test from "node:test";
 
 const read = file => readFileSync(new URL(file, import.meta.url), "utf8");
 const source = read("./useClawControls.ts");
-const helpers = source.slice(source.indexOf("export function watts"), source.indexOf("function applications")).replaceAll("export ", "");
-const { watts, duty, multipliers, editableFans, customFans, automaticFans } = runInNewContext(
-  stripTypeScriptTypes(helpers) + "\n({ watts, duty, multipliers, editableFans, customFans, automaticFans })");
+const helpers = source.slice(source.indexOf("export function validPowerWatts"), source.indexOf("function applications")).replaceAll("export ", "");
+const { validPowerWatts, editablePower, powerMode, watts, duty, multipliers, editableFans, customFans, automaticFans } = runInNewContext(
+  stripTypeScriptTypes(helpers) + "\n({ validPowerWatts, editablePower, powerMode, watts, duty, multipliers, editableFans, customFans, automaticFans })");
 
 test("independent limits preserve headroom and select Manual", () => {
   for (let a = 8; a <= 35; a++) for (let b = a + 2; b <= 45; b++) {
     for (let v = 8; v <= 35; v++) assert.deepEqual([...watts([1, a, b], 1, v)], [6, v, Math.max(v + 2, b)]);
     for (let v = 10; v <= 45; v++) assert.deepEqual([...watts([2, a, b], 2, v)], [6, Math.min(v - 2, a), v]);
   }
+  assert.ok(editablePower([1, 0, 0]) && editablePower([2, 0, 0]) && !editablePower([6, 0, 0]) && !editablePower([1, 0, 10]));
+  assert.ok(!validPowerWatts([1, 0, 0]) && validPowerWatts([6, 8, 10]));
+  assert.deepEqual([...powerMode([1, 0, 0], 2)], [2, 0, 0]);
+  assert.deepEqual([...powerMode([1, 0, 0], 6)], [6, 8, 10]);
+  assert.deepEqual([...powerMode([6, 8, 10], 1, [1, 0, 0])], [1, 0, 0]);
+  assert.deepEqual([...powerMode([6, 14, 16], 1, [6, 14, 16])], [1, 14, 16]);
+  assert.deepEqual([...watts([1, 0, 0], 1, 20)], [6, 20, 22]);
+  assert.deepEqual([...watts([1, 0, 0], 2, 25)], [6, 8, 25]);
 });
 
 test("CG3EM preserves automatic tables and previews positive duties for both fans", () => {
@@ -60,21 +68,37 @@ test("the Claw controls are registered and do not start Lossless Scaling", () =>
 
 // Exercise the actual choice handlers with a snapshot from the bridge. No
 // hardware, Aster instance, driver or real settings file is touched.
-function controlsFor(ec, gpu, executable = "", clawButton, clawMouse) {
-  const calls = [], settings = [];
-  const snapshot = [ec, gpu, executable];
+function controlsFor(ec, gpu, executable = "", clawButton, clawMouse, powerOverride) {
+  const calls = [], settings = [], powerUpdates = [];
+  const snapshot = [ec, gpu, executable, powerOverride ?? ec?.power];
+  const setters = [() => {}, () => {}, () => {}, value => powerUpdates.push(value)];
   const hook = runInNewContext(stripTypeScriptTypes(source.slice(source.indexOf("type Group")).replaceAll("export ", "")) +
     "\nuseClawControls", {
       useStore: get => get({ games: [], settings: { aster: { clawButton, clawMouse } } }),
       useEffect() {}, useRef: current => ({ current }),
-      useState: initial => [snapshot.length ? snapshot.shift() : initial, () => {}],
+      useState: initial => [snapshot.length ? snapshot.shift() : initial, setters.length ? setters.shift() : () => {}],
       t: text => text, toast() {},
       patchAster: async patch => { settings.push(patch.clawButton ?? patch.clawMouse); },
       invoke: async (_, { request }) => { calls.push(request); return {}; },
     });
   const items = hook(true);
-  return { item: id => items.find(c => c.id === "handheld:claw:" + id), calls, settings };
+  return { item: id => items.find(c => c.id === "handheld:claw:" + id), calls, settings, powerUpdates };
 }
+
+test("AI Engine with 0/0 watts keeps the profile selector visible to enter Manual", () => {
+  const ec = { model: "Cg3em", writable: true, power: [1, 0, 0] };
+  const { item, powerUpdates } = controlsFor(ec);
+  assert.equal(item("mode").value, "1");
+  assert.equal(item("pl1"), undefined);
+  assert.equal(item("pl2"), undefined);
+  assert.ok(item("power-apply"));
+  item("mode").select("6");
+  assert.deepEqual(JSON.parse(JSON.stringify(powerUpdates)), [[6, 8, 10]]);
+  const manual = controlsFor(ec, undefined, "", undefined, undefined, [6, 8, 10]);
+  assert.equal(manual.item("mode").value, "6");
+  assert.ok(manual.item("pl1") && manual.item("pl2"));
+  assert.equal(controlsFor({ model: "Cg3em", writable: true, power: [6, 0, 0] }).item("mode"), undefined);
+});
 
 test("Quick Settings is selectable without EC access and never triggers a write", () => {
   const { item, calls, settings } = controlsFor({ model: "Cg3em", buttonsReady: false, error: "rights" });

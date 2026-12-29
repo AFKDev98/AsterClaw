@@ -21,12 +21,17 @@ const DELAY_COUNTED: f64 = 0.45;
 /// How quickly the height follows a new slowest frame, in seconds: it must not jump.
 const SETTLE: f64 = 0.25;
 
-fn size(level: Level) -> (f32, f32) {
-    match level { Level::Full => (288.0, 184.0), Level::Usage => (260.0, 136.0), Level::Graph => (240.0, 106.0), _ => (150.0, 50.0) }
+fn size(level: Level, count: usize) -> (f32, f32) {
+    match level {
+        Level::Full => (288.0, if count > 7 { 205.0 } else { 184.0 }),
+        Level::Usage => (260.0, if count > 5 { 163.0 } else { 136.0 }),
+        Level::Graph => (240.0, 106.0),
+        _ => (150.0, 50.0),
+    }
 }
 
 /// Where each word is, and how large: as in Playhub.
-const PLACES: [(f32, f32, f32); 7] = [(30.0, 12.0, 6.0), (12.0, 0.0, 22.0), (14.0, 12.0, 42.0), (14.0, 12.0, 108.0), (14.0, 140.0, 108.0), (13.0, 12.0, 139.0), (13.0, 12.0, 160.0)];
+const PLACES: [(f32, f32, f32); 8] = [(30.0, 12.0, 6.0), (12.0, 0.0, 22.0), (14.0, 12.0, 42.0), (14.0, 12.0, 108.0), (14.0, 140.0, 108.0), (13.0, 12.0, 139.0), (13.0, 12.0, 160.0), (13.0, 12.0, 181.0)];
 
 /// Where the line is in the picture, half its thickness, and how far its halo goes above and below.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -89,7 +94,7 @@ fn soften(ink: &[u8], width: usize, height: usize, reach: usize) -> Vec<u8> {
 
 /// The picture of a level over a frame this tall. None when Windows gives no surface or no font.
 pub(super) fn face(level: Level, parts: &[String], look: Look, frame: u32, inside: bool) -> Option<Face> {
-    let (wide, tall) = size(level);
+    let (wide, tall) = size(level, parts.len());
     let mut unit = unit(frame, 3.0) * SOFA;
     if inside { unit = unit.min(TALLEST_INSIDE / tall); }
     let canvas = Canvas::new(sized(wide, unit), (tall * unit).floor() as i32)?;

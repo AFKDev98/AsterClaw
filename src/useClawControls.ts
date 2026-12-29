@@ -19,9 +19,23 @@ const send = <T>(request: Request) => invoke<T>("claw_control", { request: { res
 const prefix = "handheld:claw:";
 const bands = ["<47", "47", "50", "57", "64", "71", "78"];
 
+export function validPowerWatts(pair: number[]) {
+  return pair.length === 3 && pair[1] >= 8 && pair[1] <= 35 && pair[2] >= pair[1] + 2 && pair[2] <= 45;
+}
+
+export function editablePower(pair: number[]) {
+  return pair.length === 3 && [1, 2, 6].includes(pair[0])
+    && (validPowerWatts(pair) || ((pair[0] === 1 || pair[0] === 2) && pair[1] === 0 && pair[2] === 0));
+}
+
+export function powerMode(pair: number[], mode: number, current?: number[]) {
+  if (mode === 6) return validPowerWatts(pair) ? [6, pair[1], pair[2]] : [6, 8, 10];
+  if (current && current.length === 3 && current[1] === 0 && current[2] === 0) return [mode, 0, 0];
+  return [mode, pair[1], pair[2]];
+}
+
 export function watts(pair: number[], index: number, value: number) {
-  const next = [...pair];
-  next[0] = 6;
+  const next = powerMode(pair, 6);
   next[index] = value;
   if (index === 1) next[2] = Math.max(value + 2, next[2]);
   else next[1] = Math.min(value - 2, next[1]);
@@ -200,10 +214,12 @@ export function useClawControls(active: boolean): Control[] {
   const modes: [string, string][] = [["1", "AI Engine · " + t("Automatic")], ["2", "Endurance"], ["6", t("Manual")]];
   if (power?.length === 3 && ec.power) {
     const [mode, pl1, pl2] = power;
-    if (ec.writable && [1, 2, 6].includes(mode) && pl1 >= 8 && pl1 <= 35 && pl2 >= pl1 + 2 && pl2 <= 45) {
-      choice("mode", "MSI Claw", String(mode), modes, (v) => setPower([Number(v), pl1, pl2]));
-      level("pl1", "PL1 · " + t("Manual"), pl1, 8, 35, " W", (v) => setPower(watts(power, 1, v)));
-      level("pl2", "PL2 · " + t("Manual"), pl2, 10, 45, " W", (v) => setPower(watts(power, 2, v)));
+    if (ec.writable && editablePower(power) && editablePower(ec.power)) {
+      choice("mode", "MSI Claw", String(mode), modes, (v) => setPower(powerMode(power, Number(v), ec.power)));
+      if (validPowerWatts(power)) {
+        level("pl1", "PL1 · " + t("Manual"), pl1, 8, 35, " W", (v) => setPower(watts(power, 1, v)));
+        level("pl2", "PL2 · " + t("Manual"), pl2, 10, 45, " W", (v) => setPower(watts(power, 2, v)));
+      }
       buttons("power", "PL1 / PL2", ec.power, power);
     } else action("watts", "PL1 / PL2 · " + t("Read only"), (modes.find(([v]) => Number(v) === mode)?.[1] ?? "?") + " · " + pl1 + " / " + pl2 + " W");
   } else action("watts", "PL1 / PL2", t("Unavailable"));
